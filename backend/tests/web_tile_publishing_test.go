@@ -434,6 +434,57 @@ func TestCombinedRasterAndVectorWebTilePublishing(t *testing.T) {
 		t.Fatalf("metadata.json does not strictly match p3_webtiles_xyz format: %+v", localMeta)
 	}
 
+	// Regression: unrelated floor plan in the same session must NOT leak into custom-local-tiles export
+	leakedFloorSrc := filepath.Join(tmpRoot, "unrelated_floorplan.png")
+	createTestGeorefPNG(t, leakedFloorSrc)
+	leakedDs, err := dsSvc.HandleUpload(sessionID, makeMultipartFileHeader(t, "file", leakedFloorSrc))
+	if err != nil {
+		t.Fatalf("upload unrelated floorplan: %v", err)
+	}
+	leakedDs.GeoreferenceStatus = "completed"
+	leakedDs.ExtractedMetadata["bounds"] = map[string]interface{}{
+		"min_x": 77.19985571,
+		"min_y": 28.61123424,
+		"max_x": 77.22103094,
+		"max_y": 28.62250701,
+	}
+	leakedDs.ExtractedMetadata["crs"] = "EPSG:4326"
+	_ = repo.UpdateDataset(sessionID, leakedDs)
+
+	isoBody, _ := json.Marshal(map[string]interface{}{
+		"workspace_id": rasterDs.ID,
+		"name":         "p3_isolated",
+		"min_zoom":     12,
+		"max_zoom":     13,
+	})
+	recIso := httptest.NewRecorder()
+	reqIso := httptest.NewRequest(http.MethodPost, "/api/export/custom-local-tiles", bytes.NewReader(isoBody))
+	reqIso.Header.Set("Content-Type", "application/json")
+	reqIso.Header.Set("Authorization", "Bearer "+aliceToken)
+	reqIso.Header.Set("X-Session-ID", sessionID)
+	handler.ServeHTTP(recIso, reqIso)
+	if recIso.Code != http.StatusOK {
+		t.Fatalf("expected 200 for isolated custom local tiles zip, got %d (%s)", recIso.Code, recIso.Body.String())
+	}
+	zrIso, err := zip.NewReader(bytes.NewReader(recIso.Body.Bytes()), int64(recIso.Body.Len()))
+	if err != nil {
+		t.Fatalf("invalid isolated zip: %v", err)
+	}
+	for _, f := range zrIso.File {
+		if f.Name == "metadata.json" {
+			rc, _ := f.Open()
+			mb, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			var isoMeta struct {
+				Bounds []float64 `json:"bounds"`
+			}
+			_ = json.Unmarshal(mb, &isoMeta)
+			if len(isoMeta.Bounds) != 4 || isoMeta.Bounds[2] > 0 {
+				t.Fatalf("unrelated session floorplan leaked into export bounds: %+v", isoMeta.Bounds)
+			}
+		}
+	}
+
 	// =========================================================================
 	// 2. Independent Raster-Only Web Tile Publishing
 	// =========================================================================

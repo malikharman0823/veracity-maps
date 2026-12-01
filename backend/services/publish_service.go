@@ -271,6 +271,53 @@ func (s *PublishService) PublishMap(
 		}
 	}
 
+	// Collect workspace-scoped dataset IDs and optional layer_stack filters so unrelated
+	// session datasets (e.g. a floor plan from another workspace) never leak into exports.
+	workspaceDatasetIDs := make(map[string]bool)
+	if workspaceID != "" {
+		workspaceDatasetIDs[workspaceID] = true
+	}
+	if strings.TrimSpace(req.DatasetID) != "" {
+		workspaceDatasetIDs[strings.TrimSpace(req.DatasetID)] = true
+	}
+	for mID := range memberMetaByID {
+		if mID != "" {
+			workspaceDatasetIDs[mID] = true
+		}
+	}
+	for _, gl := range gisLayers {
+		if gl != nil && gl.DatasetID != "" {
+			workspaceDatasetIDs[gl.DatasetID] = true
+		}
+	}
+
+	hasLayerStack := len(req.LayerStack) > 0
+	stackRasterIDs := make(map[string]bool)
+	stackRasterNames := make(map[string]bool)
+	stackVectorIDs := make(map[string]bool)
+	stackVectorNames := make(map[string]bool)
+	for _, item := range req.LayerStack {
+		kind := strings.ToLower(strings.TrimSpace(item.Kind))
+		id := strings.TrimSpace(item.ID)
+		name := strings.ToLower(strings.TrimSpace(item.Name))
+		switch kind {
+		case "raster":
+			if id != "" {
+				stackRasterIDs[id] = true
+			}
+			if name != "" {
+				stackRasterNames[name] = true
+			}
+		case "vector":
+			if id != "" {
+				stackVectorIDs[id] = true
+			}
+			if name != "" {
+				stackVectorNames[name] = true
+			}
+		}
+	}
+
 	mapID := newPublishID("pub")
 	isPublic := true
 	if req.IsPublic != nil {
@@ -327,10 +374,19 @@ func (s *PublishService) PublishMap(
 			if ds == nil || isVectorDataset(ds) {
 				continue
 			}
-			if len(rasterFilter) > 0 && !rasterFilter[ds.ID] {
-				continue
-			}
-			if len(rasterFilter) == 0 && len(genericFilter) > 0 && !genericFilter[ds.ID] {
+			if hasLayerStack {
+				if !stackRasterIDs[ds.ID] && !(len(stackRasterIDs) == 0 && stackRasterNames[strings.ToLower(ds.Filename)]) {
+					continue
+				}
+			} else if len(rasterFilter) > 0 {
+				if !rasterFilter[ds.ID] {
+					continue
+				}
+			} else if len(genericFilter) > 0 {
+				if !genericFilter[ds.ID] {
+					continue
+				}
+			} else if len(workspaceDatasetIDs) > 0 && !workspaceDatasetIDs[ds.ID] {
 				continue
 			}
 			dsBounds := extractDatasetBounds(ds)
@@ -500,10 +556,19 @@ func (s *PublishService) PublishMap(
 			if gl == nil || (gl.LayerType != "" && gl.LayerType != "vector") {
 				continue
 			}
-			if len(vectorFilter) > 0 && !vectorFilter[gl.LayerID] && !vectorFilter[gl.DatasetID] {
+			if hasLayerStack {
+				vtSlug := ""
+				if vtM, ok := gl.Metadata["vector_tiles"].(map[string]interface{}); ok {
+					vtSlug, _ = vtM["layer_slug"].(string)
+				}
+				if !stackVectorIDs[gl.LayerID] && !stackVectorIDs[gl.DatasetID] &&
+					!stackVectorNames[strings.ToLower(gl.LayerName)] &&
+					!(vtSlug != "" && stackVectorNames[strings.ToLower(vtSlug)]) {
+					continue
+				}
+			} else if len(vectorFilter) > 0 && !vectorFilter[gl.LayerID] && !vectorFilter[gl.DatasetID] {
 				continue
-			}
-			if len(vectorFilter) == 0 && len(genericFilter) > 0 && !genericFilter[gl.LayerID] && !genericFilter[gl.DatasetID] {
+			} else if len(vectorFilter) == 0 && len(genericFilter) > 0 && !genericFilter[gl.LayerID] && !genericFilter[gl.DatasetID] {
 				continue
 			}
 			vtMap, _ := gl.Metadata["vector_tiles"].(map[string]interface{})
@@ -560,10 +625,19 @@ func (s *PublishService) PublishMap(
 			if ds == nil || !isVectorDataset(ds) || ds.StoragePath == "" {
 				continue
 			}
-			if len(vectorFilter) > 0 && !vectorFilter[ds.ID] {
-				continue
-			}
-			if len(vectorFilter) == 0 && len(genericFilter) > 0 && !genericFilter[ds.ID] {
+			if hasLayerStack {
+				if !stackVectorIDs[ds.ID] && !stackVectorNames[strings.ToLower(ds.Filename)] {
+					continue
+				}
+			} else if len(vectorFilter) > 0 {
+				if !vectorFilter[ds.ID] {
+					continue
+				}
+			} else if len(genericFilter) > 0 {
+				if !genericFilter[ds.ID] {
+					continue
+				}
+			} else if len(workspaceDatasetIDs) > 0 && !workspaceDatasetIDs[ds.ID] {
 				continue
 			}
 			vtRoot := filepath.Join(filepath.Dir(ds.StoragePath), "vector_tiles")

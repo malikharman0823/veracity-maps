@@ -79,6 +79,43 @@ export default function ExportProjectModal({
   const primaryDs = datasets.find((d) => d.id === primaryDatasetId)
   const projectName = manifest?.name || primaryDs?.name || "Veracity Project"
 
+  const effectiveLayerStack = (() => {
+    if (Array.isArray(layerStack) && layerStack.length > 0) {
+      return layerStack.map(({ kind, id, name }) => ({ kind, id, name }))
+    }
+    const items = []
+    const seen = new Set()
+    const visibleGis = Array.isArray(gisLayers)
+      ? gisLayers.filter((l) => l && l.is_visible !== false)
+      : []
+    for (const l of visibleGis) {
+      const kind = l.layer_type === "raster" ? "raster" : "vector"
+      const id = kind === "raster" ? (l.dataset_id || l.layer_id || l.id) : (l.layer_id || l.id || l.dataset_id)
+      const key = `${kind}:${id || l.layer_name || l.name}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        items.push({ kind, id: id || "", name: l.layer_name || l.name || "" })
+      }
+    }
+    const members = Array.isArray(manifest?.members) ? manifest.members : []
+    for (const m of members) {
+      if (!m || m.visible === false || !m.dataset_id) continue
+      const key = `raster:${m.dataset_id}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        items.push({ kind: "raster", id: m.dataset_id, name: m.name || m.filename || "" })
+      }
+    }
+    if (items.length === 0 && primaryDatasetId) {
+      items.push({
+        kind: "raster",
+        id: primaryDatasetId,
+        name: primaryDs?.filename || primaryDs?.name || "",
+      })
+    }
+    return items
+  })()
+
   const copyUrl = (key, text) => {
     if (!text) return
     if (navigator?.clipboard?.writeText) {
@@ -101,9 +138,7 @@ export default function ExportProjectModal({
         mode: "combined",
         is_public: true,
         layer_order: layerOrder,
-        layer_stack: Array.isArray(layerStack)
-          ? layerStack.map(({ kind, id, name }) => ({ kind, id, name }))
-          : [],
+        layer_stack: effectiveLayerStack,
       })
       const pubId = created?.map_id || created?.id
       const effectiveOrigin = created?.lan_origin || lanOrigin || API_URL
@@ -138,9 +173,7 @@ export default function ExportProjectModal({
         name: projectName,
         mode: "combined",
         layer_order: layerOrder,
-        layer_stack: Array.isArray(layerStack)
-          ? layerStack.map(({ kind, id, name }) => ({ kind, id, name }))
-          : [],
+        layer_stack: effectiveLayerStack,
       })
       const blobUrl = window.URL.createObjectURL(blob)
       const a = document.createElement("a")
