@@ -485,6 +485,52 @@ func TestCombinedRasterAndVectorWebTilePublishing(t *testing.T) {
 		}
 	}
 
+	// Regression: north-up affine transform with negative t[4] must not flip Y-axis north
+	ujjainSrc := filepath.Join(tmpRoot, "ujjain_affine.png")
+	createTestGeorefPNG(t, ujjainSrc)
+	ujjainDs, err := dsSvc.HandleUpload(sessionID, makeMultipartFileHeader(t, "file", ujjainSrc))
+	if err != nil {
+		t.Fatalf("upload ujjain affine png: %v", err)
+	}
+	ujjainDs.GeoreferenceStatus = "completed"
+	ujjainDs.ExtractedMetadata["width"] = 3198
+	ujjainDs.ExtractedMetadata["height"] = 2940
+	ujjainDs.ExtractedMetadata["transform"] = []float64{
+		8.105412980385918e-05, 2.075554962233106e-06, 75.65085542236716,
+		5.505740642286483e-07, -8.286300972470961e-05, 23.30137534731938,
+	}
+	ujjainDs.ExtractedMetadata["bounds"] = map[string]interface{}{
+		"min_x": 75.65085542236716,
+		"min_y": 23.057758098728733,
+		"max_x": 75.91616866106887,
+		"max_y": 23.30313608317678,
+	}
+	ujjainDs.ExtractedMetadata["crs"] = "EPSG:4326"
+	_ = repo.UpdateDataset(sessionID, ujjainDs)
+
+	codeU, uData := doPublish(aliceToken, map[string]interface{}{
+		"workspace_id": ujjainDs.ID,
+		"dataset_id":   ujjainDs.ID,
+		"name":         "Ujjain Affine Check",
+		"mode":         "raster",
+		"is_public":    true,
+		"min_zoom":     10,
+		"max_zoom":     14,
+	})
+	if codeU != http.StatusCreated {
+		t.Fatalf("publish ujjain affine map failed: %d %+v", codeU, uData)
+	}
+	uMapID, _ := uData["map_id"].(string)
+	recUTile := httptest.NewRecorder()
+	reqUTile := httptest.NewRequest(http.MethodGet, "/tiles/"+uMapID+"/composite/12/2910/1777.png", nil)
+	handler.ServeHTTP(recUTile, reqUTile)
+	if recUTile.Code != http.StatusOK {
+		t.Fatalf("expected 200 for ujjain composite tile, got %d", recUTile.Code)
+	}
+	if recUTile.Body.Len() <= 400 {
+		t.Fatalf("expected non-blank composite tile at Ujjain 12/2910/1777, got %d bytes (Y-axis flipped?)", recUTile.Body.Len())
+	}
+
 	// =========================================================================
 	// 2. Independent Raster-Only Web Tile Publishing
 	// =========================================================================

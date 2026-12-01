@@ -1261,10 +1261,34 @@ func (s *PublishService) BuildLayerTileJSON(pm *models.PublishedMap, layerType, 
 // from a dataset's affine transform (or explicit corners metadata) so rotated
 // georeferenced rasters render with exact orientation in published & composite tiles.
 func extractDatasetCorners(ds *models.Dataset) [][]float64 {
-	if ds == nil || ds.ExtractedMetadata == nil {
+	if ds == nil {
 		return nil
 	}
-	// 1. Explicit corners in ExtractedMetadata["corners"]
+	// 1. Authoritative MapLayer["coordinates"] ([TL, TR, BR, BL] in WGS84)
+	if ds.MapLayer != nil {
+		if rawCoords, ok := ds.MapLayer["coordinates"]; ok {
+			if cList, ok2 := rawCoords.([][]float64); ok2 && len(cList) == 4 {
+				return cList
+			}
+			if ifaceList, ok2 := rawCoords.([]interface{}); ok2 && len(ifaceList) == 4 {
+				out := make([][]float64, 0, 4)
+				for _, item := range ifaceList {
+					if pair, ok3 := item.([]interface{}); ok3 && len(pair) == 2 {
+						out = append(out, []float64{getDim(pair[0]), getDim(pair[1])})
+					} else if pairF, ok3 := item.([]float64); ok3 && len(pairF) == 2 {
+						out = append(out, []float64{pairF[0], pairF[1]})
+					}
+				}
+				if len(out) == 4 {
+					return out
+				}
+			}
+		}
+	}
+	if ds.ExtractedMetadata == nil {
+		return nil
+	}
+	// 2. Explicit corners in ExtractedMetadata["corners"]
 	if rawCorners, ok := ds.ExtractedMetadata["corners"]; ok {
 		if cList, ok2 := rawCorners.([][]float64); ok2 && len(cList) == 4 {
 			return cList
@@ -1281,7 +1305,9 @@ func extractDatasetCorners(ds *models.Dataset) [][]float64 {
 			}
 		}
 	}
-	// 2. Compute from 6-element affine transform [a, -b, c, d, -e, f] + width/height
+	// 3. Compute from 6-element affine transform [a, b, c, d, e, f] + width/height
+	// Matches gis.CalculateBoundsFromTransform: xGeo = a*px + b*py + c, yGeo = d*px + e*py + f
+	// (where e is negative for north-up rasters).
 	var t []float64
 	if tf, ok := ds.ExtractedMetadata["transform"].([]float64); ok && len(tf) == 6 {
 		t = tf
@@ -1295,8 +1321,8 @@ func extractDatasetCorners(ds *models.Dataset) [][]float64 {
 		w := getDim(ds.ExtractedMetadata["width"])
 		h := getDim(ds.ExtractedMetadata["height"])
 		if w > 0 && h > 0 {
-			a, b, c := t[0], -t[1], t[2]
-			d, e, f := t[3], -t[4], t[5]
+			a, b, c := t[0], t[1], t[2]
+			d, e, f := t[3], t[4], t[5]
 			return [][]float64{
 				{c, f},
 				{a*w + c, d*w + f},
