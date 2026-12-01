@@ -74,6 +74,8 @@ export default function HomePage() {
   const [importing, setImporting] = useState(false)
   const [datasetToDelete, setDatasetToDelete] = useState(null)
   const [deleting, setDeleting] = useState(false)
+  const [deleteDialogError, setDeleteDialogError] = useState("")
+  const [deleteConflictCount, setDeleteConflictCount] = useState(0)
 
   const loadDatasets = () => {
     setLoading(true)
@@ -199,15 +201,29 @@ export default function HomePage() {
     }
   }
 
-  const handleDeleteConfirm = async () => {
-    if (!datasetToDelete) return
+  const handleDeleteConfirm = async (event, force = false) => {
+    event?.preventDefault?.()
+    if (!datasetToDelete || deleting) return
     setDeleting(true)
+    setDeleteDialogError("")
     try {
-      await deleteDataset(datasetToDelete.id)
+      await deleteDataset(datasetToDelete.id, { force })
       setDatasets((prev) => prev.filter((d) => d.id !== datasetToDelete.id))
       setDatasetToDelete(null)
+      setDeleteConflictCount(0)
     } catch (err) {
-      setError(readableApiError(err, "Failed to delete dataset."))
+      const apiErr = err?.response?.data?.error
+      const isInUse =
+        err?.response?.status === 409 || apiErr?.code === "DATASET_IN_USE"
+      if (isInUse) {
+        const refCount = Number(apiErr?.details?.referenced_layers || 1)
+        setDeleteConflictCount(refCount)
+        setDeleteDialogError(
+          `This dataset is currently referenced by ${refCount} active map ${refCount === 1 ? "layer" : "layers"}. Click "Force Delete Anyway" to permanently remove it.`,
+        )
+      } else {
+        setDeleteDialogError(readableApiError(err, "Failed to delete dataset."))
+      }
     } finally {
       setDeleting(false)
     }
@@ -532,12 +548,18 @@ export default function HomePage() {
       {/* Delete Dataset Confirmation Dialog */}
       <AlertDialog
         open={Boolean(datasetToDelete)}
-        onOpenChange={(open) => !open && setDatasetToDelete(null)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) {
+            setDatasetToDelete(null)
+            setDeleteDialogError("")
+            setDeleteConflictCount(0)
+          }
+        }}
       >
         <AlertDialogContent className="rounded-[12px] bg-white dark:bg-[#202020] border border-neutral-200 dark:border-[#2e2e2e] text-neutral-900 dark:text-white shadow-xl max-w-md">
           <AlertDialogHeader>
             <AlertDialogTitle className="text-base font-semibold text-neutral-900 dark:text-white">
-              Delete Dataset?
+              {deleteConflictCount > 0 ? "Dataset In Use" : "Delete Dataset?"}
             </AlertDialogTitle>
             <AlertDialogDescription className="text-xs text-neutral-500 dark:text-neutral-400 mt-1.5">
               Are you sure you want to delete{" "}
@@ -546,6 +568,11 @@ export default function HomePage() {
               </strong>
               ? This action will permanently remove all associated rasters, vector caches, and tilesets.
             </AlertDialogDescription>
+            {deleteDialogError ? (
+              <div className="mt-3 rounded-[6px] border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                {deleteDialogError}
+              </div>
+            ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter className="mt-4 gap-2">
             <AlertDialogCancel
@@ -555,7 +582,7 @@ export default function HomePage() {
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleDeleteConfirm}
+              onClick={(e) => handleDeleteConfirm(e, deleteConflictCount > 0)}
               disabled={deleting}
               className="rounded-[6px] bg-red-600 hover:bg-red-500 text-white text-xs font-medium cursor-pointer"
             >
@@ -565,7 +592,9 @@ export default function HomePage() {
                   <span>Deleting…</span>
                 </>
               ) : (
-                <span>Delete Permanently</span>
+                <span>
+                  {deleteConflictCount > 0 ? "Force Delete Anyway" : "Delete Permanently"}
+                </span>
               )}
             </AlertDialogAction>
           </AlertDialogFooter>

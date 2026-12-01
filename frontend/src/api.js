@@ -486,9 +486,10 @@ export async function getVectorPreview(datasetId, signal) {
   return response.data.data
 }
 
-export async function deleteDataset(datasetId) {
+export async function deleteDataset(datasetId, { force = false } = {}) {
   const response = await client.delete(
     `/datasets/${encodeURIComponent(datasetId)}`,
+    force ? { params: { force: true } } : undefined,
   )
   return response.data.data
 }
