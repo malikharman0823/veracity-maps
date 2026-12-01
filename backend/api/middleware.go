@@ -3,7 +3,10 @@ package api
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -31,21 +34,65 @@ func NewMiddleware(sessionRepo *repository.SessionRepository, authRepo repositor
 	}
 }
 
+func isAllowedOrigin(origin string, r *http.Request) bool {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+
+	if r != nil && r.Host != "" && strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+
+	normalizedOrigin := strings.ToLower(u.Scheme + "://" + u.Host)
+	for _, raw := range append(strings.Split(os.Getenv("ALLOWED_ORIGINS"), ","), os.Getenv("APP_PUBLIC_URL")) {
+		candidate := strings.TrimSpace(raw)
+		if candidate == "" {
+			continue
+		}
+		cu, cerr := url.Parse(candidate)
+		if cerr != nil || cu.Scheme == "" || cu.Host == "" {
+			continue
+		}
+		if strings.ToLower(cu.Scheme+"://"+cu.Host) == normalizedOrigin {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (m *Middleware) CORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
-			origin = "*"
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			w.Header().Add("Vary", "Origin")
+			if !isAllowedOrigin(origin, r) {
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			allowedHeaders := "Content-Type, Authorization, X-Session-ID, X-Auth-Token, X-Project-Id, X-Map-Id, Accept, Origin"
+			if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
+				allowedHeaders = allowedHeaders + ", " + reqHeaders
+			}
+			w.Header().Set("Access-Control-Allow-Headers", allowedHeaders)
+			w.Header().Set("Access-Control-Expose-Headers", "X-Session-ID, Content-Disposition, X-Project-Id, X-Map-Id")
 		}
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		allowedHeaders := "Content-Type, Authorization, X-Session-ID, X-Auth-Token, X-Project-Id, X-Map-Id, Accept, Origin"
-		if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
-			allowedHeaders = allowedHeaders + ", " + reqHeaders
-		}
-		w.Header().Set("Access-Control-Allow-Headers", allowedHeaders)
-		w.Header().Set("Access-Control-Expose-Headers", "X-Session-ID, Content-Disposition, X-Project-Id, X-Map-Id")
-		w.Header().Set("Access-Control-Allow-Credentials", "true")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

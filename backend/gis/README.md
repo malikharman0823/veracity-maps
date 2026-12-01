@@ -48,6 +48,12 @@ The `gis` package implements spatial algorithms natively in pure Go, including r
   - `CalculateTransformFromCorners(corners, width, height)`: Least-squares regression to fit a 6-parameter affine transform matrix `[a, -b, c, d, -e, f]`.
   - `SynchronizeControlPoints(cps, transform)`: Re-calculates geographic `(longitude, latitude)` for ground control points from fixed image pixel coordinates `(image_x, image_y)`.
 
+### 5. `terrain_engine.go`, `hillshade.go`, `contours.go`
+- **Purpose**: Raster Terrain Analysis engine integration (GDAL via `rasterio`, WhiteboxTools, optional RichDEM, and Depth Anything V2 PNG/JPG terrain surface reconstruction).
+- **Key Functions**:
+  - `InspectDEMFile` / `InspectRasterLayer`: Validates DEM/DTM elevation bands, CRS, resolution, NoData, and classifies PNG/JPG layers (`A`–`D`).
+  - `RunHillshade` / `RunContours`: Executes Horn, multidirectional, and Zevenbergen-Thorne hillshade or contour isoline extraction with GeoTIFF, GeoPackage, and GeoJSON outputs.
+
 ---
 
 ## Testing & Quality

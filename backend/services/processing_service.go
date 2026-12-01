@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,6 +66,13 @@ func NewProcessingService(
 		go s.workerLoop()
 	}
 	return s
+}
+
+func (s *ProcessingService) GetProcessingRepo() repository.ProcessingRepo {
+	if s == nil {
+		return nil
+	}
+	return s.procRepo
 }
 
 func (s *ProcessingService) workerLoop() {
@@ -141,9 +149,20 @@ func (s *ProcessingService) ValidateProcessingRequest(req models.ProcessingJobRe
 		return nil, models.NewValidationError("UNKNOWN_ALGORITHM", err.Error(), "algorithm_name")
 	}
 	for _, param := range alg.Parameters {
-		if param.Required {
-			val, exists := req.Parameters[param.Name]
-			if !exists || val == nil || fmt.Sprintf("%v", val) == "" {
+		val, exists := req.Parameters[param.Name]
+		isEmpty := !exists || val == nil
+		if !isEmpty {
+			if sVal, ok := val.(string); ok && strings.TrimSpace(sVal) == "" {
+				isEmpty = true
+			} else if arrVal, ok := val.([]interface{}); ok && len(arrVal) == 0 {
+				isEmpty = true
+			} else if arrStr, ok := val.([]string); ok && len(arrStr) == 0 {
+				isEmpty = true
+			}
+		}
+
+		if isEmpty {
+			if param.Required {
 				// Allow fallback if InputLayerIDs or InputDatasetIDs was provided
 				if param.Type == "layer" && len(req.InputLayerIDs) > 0 {
 					continue
@@ -153,9 +172,124 @@ func (s *ProcessingService) ValidateProcessingRequest(req models.ProcessingJobRe
 				}
 				return nil, models.NewValidationError("MISSING_PARAMETER", fmt.Sprintf("parameter '%s' is required for algorithm '%s'", param.Name, alg.Name), param.Name)
 			}
+			continue
+		}
+
+		if err := validateAlgorithmParamValue(param, val, alg.Name); err != nil {
+			return nil, err
 		}
 	}
 	return alg, nil
+}
+
+func validateAlgorithmParamValue(param models.AlgorithmParameterSpec, val interface{}, algName string) error {
+	switch param.Type {
+	case "layer":
+		s, ok := val.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a valid layer ID string", param.Name, algName), param.Name)
+		}
+	case "dataset":
+		// Multi-dataset parameters (input_rasters, raster_dataset_ids) accept either a string or []string
+		isMulti := param.Name == "input_rasters" || param.Name == "raster_dataset_ids"
+		switch v := val.(type) {
+		case string:
+			if strings.TrimSpace(v) == "" {
+				return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a valid dataset ID", param.Name, algName), param.Name)
+			}
+		case []string:
+			if !isMulti || len(v) == 0 {
+				return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a valid dataset ID", param.Name, algName), param.Name)
+			}
+			for _, item := range v {
+				if strings.TrimSpace(item) == "" {
+					return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' contains an empty dataset ID", param.Name, algName), param.Name)
+				}
+			}
+		case []interface{}:
+			if !isMulti || len(v) == 0 {
+				return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a valid dataset ID", param.Name, algName), param.Name)
+			}
+			for _, item := range v {
+				s, ok := item.(string)
+				if !ok || strings.TrimSpace(s) == "" {
+					return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must contain dataset ID strings", param.Name, algName), param.Name)
+				}
+			}
+		default:
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a valid dataset ID string", param.Name, algName), param.Name)
+		}
+	case "number":
+		var num float64
+		switch v := val.(type) {
+		case float64:
+			num = v
+		case float32:
+			num = float64(v)
+		case int:
+			num = float64(v)
+		case int64:
+			num = float64(v)
+		case json.Number:
+			parsed, err := v.Float64()
+			if err != nil {
+				return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a number", param.Name, algName), param.Name)
+			}
+			num = parsed
+		default:
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a number", param.Name, algName), param.Name)
+		}
+		if math.IsNaN(num) || math.IsInf(num, 0) {
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a finite number", param.Name, algName), param.Name)
+		}
+		if param.Min != nil && num < *param.Min {
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be >= %g", param.Name, algName, *param.Min), param.Name)
+		}
+		if param.Max != nil && num > *param.Max {
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be <= %g", param.Name, algName, *param.Max), param.Name)
+		}
+	case "select":
+		s, ok := val.(string)
+		if !ok {
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a string option", param.Name, algName), param.Name)
+		}
+		if len(param.Options) > 0 {
+			matched := false
+			for _, opt := range param.Options {
+				if strings.EqualFold(strings.TrimSpace(s), opt) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be one of: %s", param.Name, algName, strings.Join(param.Options, ", ")), param.Name)
+			}
+		}
+	case "boolean":
+		if _, ok := val.(bool); !ok {
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a boolean", param.Name, algName), param.Name)
+		}
+	case "fields":
+		switch v := val.(type) {
+		case string:
+			// Comma-separated field list is allowed
+		case []string:
+			// Valid list of field names
+		case []interface{}:
+			for _, item := range v {
+				if _, ok := item.(string); !ok {
+					return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a list of field name strings", param.Name, algName), param.Name)
+				}
+			}
+		default:
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a field list", param.Name, algName), param.Name)
+		}
+	case "string":
+		if _, ok := val.(string); !ok {
+			return models.NewValidationError("INVALID_PARAMETER", fmt.Sprintf("parameter '%s' for algorithm '%s' must be a string", param.Name, algName), param.Name)
+		}
+	}
+	return nil
 }
 
 func (s *ProcessingService) CreateProcessingJob(ctx context.Context, userID, mapID, projectID, algName string, inputCfg map[string]interface{}, inputs []models.ProcessingJobInput) (*models.ProcessingJob, error) {
@@ -368,6 +502,54 @@ func (s *ProcessingService) saveVectorOutputLayer(
 		}
 	}
 
+	// Pre-validate items and compute union bounds for the output layer
+	type preparedFeature struct {
+		geom  models.GeoJSONGeometry
+		props map[string]interface{}
+		wkt   string
+		bbox  []float64
+	}
+	prepared := make([]preparedFeature, 0, len(items))
+	var unionBounds []float64
+	for _, item := range items {
+		geom := item.Geometry
+		valRes, valErr := gis.ValidateGeoJSONGeometry(geom, crs)
+		if valErr != nil && valRes != nil && valRes.Repaired != nil {
+			geom = *valRes.Repaired
+			valRes, valErr = gis.ValidateGeoJSONGeometry(geom, crs)
+		}
+		wkt := ""
+		var bbox []float64
+		if valErr == nil && valRes != nil {
+			wkt = valRes.WKT
+			bbox = valRes.BBox
+			if len(bbox) == 4 {
+				if len(unionBounds) == 0 {
+					unionBounds = append([]float64{}, bbox...)
+				} else {
+					if bbox[0] < unionBounds[0] {
+						unionBounds[0] = bbox[0]
+					}
+					if bbox[1] < unionBounds[1] {
+						unionBounds[1] = bbox[1]
+					}
+					if bbox[2] > unionBounds[2] {
+						unionBounds[2] = bbox[2]
+					}
+					if bbox[3] > unionBounds[3] {
+						unionBounds[3] = bbox[3]
+					}
+				}
+			}
+		}
+		prepared = append(prepared, preparedFeature{
+			geom:  geom,
+			props: item.Properties,
+			wkt:   wkt,
+			bbox:  bbox,
+		})
+	}
+
 	vis := true
 	op := 0.85
 	newLayer, err := s.gisRepo.CreateLayer(ctx, models.CreateLayerRequest{
@@ -378,6 +560,7 @@ func (s *ProcessingService) saveVectorOutputLayer(
 		IsVisible:    &vis,
 		Opacity:      &op,
 		CRS:          crs,
+		Bounds:       unionBounds,
 	})
 	if err != nil {
 		return nil, err
@@ -387,20 +570,15 @@ func (s *ProcessingService) saveVectorOutputLayer(
 	}
 
 	srid := gis.ParseSRID(crs)
-	for _, item := range items {
-		valRes, valErr := gis.ValidateGeoJSONGeometry(item.Geometry, crs)
-		wkt := "POINT(0 0)"
-		var bbox []float64
-		if valErr == nil && valRes != nil {
-			wkt = valRes.WKT
-			bbox = valRes.BBox
-		}
-		_, _ = s.gisRepo.CreateFeature(ctx, userID, models.CreateFeatureRequest{
+	for _, pf := range prepared {
+		if _, cErr := s.gisRepo.CreateFeature(ctx, userID, models.CreateFeatureRequest{
 			LayerID:    newLayer.LayerID,
-			Geometry:   item.Geometry,
-			Properties: item.Properties,
+			Geometry:   pf.geom,
+			Properties: pf.props,
 			CRS:        crs,
-		}, wkt, srid, bbox)
+		}, pf.wkt, srid, pf.bbox); cErr != nil {
+			_ = s.procRepo.AppendJobLog(ctx, jobID, "Output", "WARN", fmt.Sprintf("Failed to save output feature: %v", cErr))
+		}
 	}
 
 	_ = s.procRepo.SaveJobOutput(ctx, models.ProcessingJobOutput{
@@ -635,6 +813,9 @@ func (s *ProcessingService) SubmitOverlayAnalysis(ctx context.Context, userID, s
 	if op == "" {
 		op = "intersection"
 	}
+	if (op == "difference" || op == "symmetrical_difference") && req.InputLayerA == req.InputLayerB {
+		return nil, fmt.Errorf("Input Layer A and Erase Layer B must be different layers (subtracting a layer from itself produces an empty result)")
+	}
 
 	cfg := map[string]interface{}{
 		"operation":           op,
@@ -653,13 +834,19 @@ func (s *ProcessingService) SubmitOverlayAnalysis(ctx context.Context, userID, s
 	}
 
 	return s.QueueProcessingJob(ctx, job, userID, sessionID, true, func(wCtx context.Context, j *models.ProcessingJob) (map[string]interface{}, error) {
-		featsA, err := s.gisRepo.GetFeatures(wCtx, req.InputLayerA, nil)
+		featsA, err := s.loadOverlayLayerFeatures(wCtx, layerA)
 		if err != nil {
 			return nil, err
 		}
-		featsB, err := s.gisRepo.GetFeatures(wCtx, req.InputLayerB, nil)
+		featsB, err := s.loadOverlayLayerFeatures(wCtx, layerB)
 		if err != nil {
 			return nil, err
+		}
+		if len(featsA) == 0 {
+			return nil, fmt.Errorf("input layer '%s' has no saved features — finish drawing and save features on it first", layerA.LayerName)
+		}
+		if len(featsB) == 0 {
+			return nil, fmt.Errorf("overlay layer '%s' has no saved features or georeferenced footprint", layerB.LayerName)
 		}
 
 		// Ensure CRS compatibility if layerB differs from layerA
@@ -702,6 +889,77 @@ func (s *ProcessingService) SubmitOverlayAnalysis(ctx context.Context, userID, s
 			"operation":         op,
 		}, nil
 	})
+}
+
+// loadOverlayLayerFeatures returns vector features for vector layers, or synthesizes
+// an exact geographic Polygon footprint feature for georeferenced raster layers.
+func (s *ProcessingService) loadOverlayLayerFeatures(ctx context.Context, layer *models.MapLayer) ([]*models.VectorFeature, error) {
+	if layer == nil {
+		return nil, nil
+	}
+	if !strings.EqualFold(layer.LayerType, "raster") {
+		return s.gisRepo.GetFeatures(ctx, layer.LayerID, nil)
+	}
+
+	// Ensure raster layer has live georeferenced bounds/coordinates from session storage
+	if s.gisService != nil {
+		s.gisService.enrichRasterLayerFromSession(layer)
+	}
+
+	var ring [][]float64
+	if layer.Metadata != nil {
+		if rawCoords, ok := layer.Metadata["coordinates"]; ok && rawCoords != nil {
+			if b, err := json.Marshal(rawCoords); err == nil {
+				var pts [][]float64
+				if err := json.Unmarshal(b, &pts); err == nil && len(pts) == 4 {
+					valid := true
+					for _, pt := range pts {
+						if len(pt) < 2 {
+							valid = false
+							break
+						}
+					}
+					if valid {
+						ring = [][]float64{
+							{pts[0][0], pts[0][1]},
+							{pts[1][0], pts[1][1]},
+							{pts[2][0], pts[2][1]},
+							{pts[3][0], pts[3][1]},
+							{pts[0][0], pts[0][1]},
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(ring) == 0 && len(layer.Bounds) == 4 && layer.Bounds[2] > layer.Bounds[0] && layer.Bounds[3] > layer.Bounds[1] {
+		w, so, e, n := layer.Bounds[0], layer.Bounds[1], layer.Bounds[2], layer.Bounds[3]
+		ring = [][]float64{
+			{w, n},
+			{e, n},
+			{e, so},
+			{w, so},
+			{w, n},
+		}
+	}
+	if len(ring) < 4 {
+		return nil, nil
+	}
+
+	coordBytes, err := json.Marshal([][][]float64{ring})
+	if err != nil {
+		return nil, err
+	}
+	return []*models.VectorFeature{
+		{
+			FeatureID:    "raster_fp_" + layer.LayerID,
+			LayerID:      layer.LayerID,
+			Geometry:     models.GeoJSONGeometry{Type: "Polygon", Coordinates: coordBytes},
+			GeometryType: "Polygon",
+			SRID:         4326,
+			Properties:   map[string]interface{}{"name": layer.LayerName, "source_type": "raster_footprint"},
+		},
+	}, nil
 }
 
 func (s *ProcessingService) SubmitDissolveAnalysis(ctx context.Context, userID, sessionID string, req models.DissolveRequest) (*models.ProcessingJob, error) {
@@ -978,6 +1236,7 @@ func (s *ProcessingService) SubmitHeatmapGeneration(ctx context.Context, userID,
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
 			"output_name":       outName,
 			"bounds":            bounds,
 			"width":             w,
@@ -1064,6 +1323,7 @@ func (s *ProcessingService) SubmitRasterClip(ctx context.Context, userID, sessio
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
 			"output_name":       outName,
 			"bounds":            bounds,
 			"width":             w,
@@ -1112,8 +1372,11 @@ func (s *ProcessingService) SubmitRasterReproject(ctx context.Context, userID, s
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
 			"crs":               req.TargetCRS,
 			"bounds":            newBounds,
+			"width":             w,
+			"height":            h,
 		}, nil
 	})
 }
@@ -1152,6 +1415,8 @@ func (s *ProcessingService) SubmitRasterResample(ctx context.Context, userID, se
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
+			"bounds":            srcBounds,
 			"width":             w,
 			"height":            h,
 		}, nil
@@ -1206,6 +1471,52 @@ func (s *ProcessingService) SubmitRasterCalculator(ctx context.Context, userID, 
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
+			"bounds":            bounds,
+			"crs":               crs,
+			"statistics":        stats,
+			"width":             w,
+			"height":            h,
+		}, nil
+	})
+}
+
+func (s *ProcessingService) SubmitRasterStatistics(ctx context.Context, userID, sessionID, mapID, datasetID, outputName string) (*models.ProcessingJob, error) {
+	if strings.TrimSpace(datasetID) == "" {
+		return nil, models.NewValidationError("MISSING_PARAMETER", "raster_dataset_id is required", "raster_dataset_id")
+	}
+	if outputName == "" {
+		outputName = "Raster Statistics"
+	}
+	job, err := s.CreateProcessingJob(ctx, userID, mapID, "", "raster_statistics", map[string]interface{}{
+		"raster_dataset_id": datasetID,
+		"output_name":       outputName,
+	}, []models.ProcessingJobInput{{DatasetID: datasetID, InputRole: "raster"}})
+	if err != nil {
+		return nil, err
+	}
+	return s.QueueProcessingJob(ctx, job, userID, sessionID, true, func(wCtx context.Context, j *models.ProcessingJob) (map[string]interface{}, error) {
+		srcPath, bounds, crs := s.resolveRasterPathAndBounds(datasetID)
+		outPath := filepath.Join(s.tempDir, "jobs", j.JobID, "raster_stats_preview.png")
+		w, h, stats, err := gis.ExecuteRasterBandCalculator([]string{srcPath}, "A * 1", outPath)
+		if err != nil {
+			return nil, err
+		}
+		if stats != nil {
+			stats["width"] = float64(w)
+			stats["height"] = float64(h)
+		}
+		layerName := outputName
+		if s.sessionRepo != nil {
+			if ds, _, fErr := s.sessionRepo.FindDataset(datasetID); fErr == nil && ds != nil && ds.Filename != "" {
+				layerName = ds.Filename
+			}
+		}
+		return map[string]interface{}{
+			"output_dataset_id": datasetID,
+			"output_layer_name": layerName,
+			"bounds":            bounds,
+			"crs":               crs,
 			"statistics":        stats,
 			"width":             w,
 			"height":            h,
@@ -1256,8 +1567,11 @@ func (s *ProcessingService) SubmitRasterAlign(ctx context.Context, userID, sessi
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
 			"bounds":            srcBounds,
 			"crs":               srcCRS,
+			"width":             w,
+			"height":            h,
 		}, nil
 	})
 }
@@ -1325,7 +1639,9 @@ func (s *ProcessingService) SubmitRasterMosaic(ctx context.Context, userID, sess
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
 			"bounds":            unionBounds,
+			"crs":               crs,
 			"width":             w,
 			"height":            h,
 		}, nil
@@ -1336,23 +1652,152 @@ func (s *ProcessingService) SubmitRasterContours(ctx context.Context, userID, se
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	resolved := s.resolveTerrainInput(ctx, userID, req.MapID, req.LayerID, req.RasterDatasetID, req.ElevationDatasetID)
+	srcPath := resolved.SrcPath
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	useReconstruction := mode == "ai_assisted" || mode == "multi_image" || mode == "auto" || mode == "accurate"
+	useTerrainEngine := req.StrictDEM || isGeoTIFFRasterPath(srcPath) || useReconstruction
+	if req.StrictDEM && !useReconstruction {
+		if strings.TrimSpace(srcPath) == "" {
+			return nil, models.ErrNotFound
+		}
+		insp, err := gis.InspectDEMRaster(ctx, srcPath)
+		if err != nil {
+			return nil, err
+		}
+		if insp == nil || insp.Inspection == nil || !insp.Inspection.ValidDEM {
+			msg := "Raster is not a valid elevation DEM"
+			if insp != nil && insp.Inspection != nil && insp.Inspection.Error != "" {
+				msg = insp.Inspection.Error
+			}
+			return nil, &gis.TerrainValidationError{
+				Code:    "INVALID_DEM_RASTER",
+				Message: msg,
+				Field:   "raster_dataset_id",
+			}
+		}
+	}
+
 	job, err := s.CreateProcessingJob(ctx, userID, req.MapID, "", "raster_contours", map[string]interface{}{
-		"raster_dataset_id": req.RasterDatasetID,
+		"raster_dataset_id": resolved.DatasetID,
+		"layer_id":          resolved.LayerID,
+		"mode":              mode,
+		"engine":            req.Engine,
 		"interval":          req.Interval,
+		"base_contour":      req.BaseContour,
+		"index_interval":    req.IndexInterval,
+		"smooth":            req.Smooth,
+		"output_format":     req.OutputFormat,
+		"elevation_field":   req.ElevationField,
 		"output_name":       req.OutputName,
-	}, []models.ProcessingJobInput{{DatasetID: req.RasterDatasetID, InputRole: "raster"}})
+	}, []models.ProcessingJobInput{{DatasetID: resolved.DatasetID, LayerID: resolved.LayerID, InputRole: "raster"}})
 	if err != nil {
 		return nil, err
 	}
 	return s.QueueProcessingJob(ctx, job, userID, sessionID, true, func(wCtx context.Context, j *models.ProcessingJob) (map[string]interface{}, error) {
-		srcPath, srcBounds, srcCRS := s.resolveRasterPathAndBounds(req.RasterDatasetID)
-		contours, err := gis.GenerateContourLines(srcPath, srcBounds, req.Interval)
-		if err != nil {
-			return nil, err
+		p := resolved.SrcPath
+		srcBounds := resolved.Bounds
+		srcCRS := resolved.CRS
+		if len(srcBounds) != 4 {
+			_, fb, fc := s.resolveRasterPathAndBounds(resolved.DatasetID)
+			srcBounds = fb
+			if srcCRS == "" {
+				srcCRS = fc
+			}
 		}
 		outName := req.OutputName
 		if outName == "" {
 			outName = fmt.Sprintf("Contours (%gm)", req.Interval)
+		}
+
+		if useTerrainEngine {
+			jobDir := filepath.Join(s.tempDir, "jobs", j.JobID)
+			demPathForTerrain := p
+			var reconMeta *gis.TerrainReconstructResult
+			if useReconstruction {
+				var imgPaths []string
+				for _, id := range req.InputDatasetIDs {
+					if ip := s.resolveDEMSourcePath(id); ip != "" {
+						imgPaths = append(imgPaths, ip)
+					}
+				}
+				reconDEM := filepath.Join(jobDir, "reconstructed_dem.tif")
+				rRes, rErr := gis.ReconstructTerrainSurface(wCtx, gis.TerrainReconstructParams{
+					RasterPath:            p,
+					OutputDEMPath:         reconDEM,
+					Mode:                  mode,
+					Bounds:                srcBounds,
+					CRS:                   srcCRS,
+					ElevationDatasetPath:  resolved.AssocDEMPath,
+					InputImagePaths:       imgPaths,
+					ReferenceMinElevation: req.ReferenceMinElevation,
+					ReferenceMaxElevation: req.ReferenceMaxElevation,
+				})
+				if rErr != nil {
+					return nil, rErr
+				}
+				reconMeta = rRes
+				demPathForTerrain = rRes.DEMPath
+			}
+
+			outGPKG := filepath.Join(jobDir, "contours.gpkg")
+			outGeoJSON := filepath.Join(jobDir, "contours.geojson")
+			isEst := reconMeta != nil && reconMeta.IsEstimated
+			res, contours, err := gis.GenerateTerrainContours(wCtx, demPathForTerrain, outGPKG, outGeoJSON, gis.TerrainContoursParams{
+				Engine:         req.Engine,
+				Interval:       req.Interval,
+				BaseContour:    req.BaseContour,
+				MinElevation:   req.MinElevation,
+				MaxElevation:   req.MaxElevation,
+				IndexInterval:  req.IndexInterval,
+				Smooth:         req.Smooth,
+				OutputFormat:   req.OutputFormat,
+				ElevationField: req.ElevationField,
+				IsEstimated:    isEst,
+			})
+			if err != nil {
+				return nil, err
+			}
+			outLayer, err := s.saveVectorOutputLayer(wCtx, j.JobID, userID, req.MapID, outName, "LineString", "EPSG:4326", contours)
+			if err != nil {
+				return nil, err
+			}
+			outCfg := map[string]interface{}{
+				"output_layer_id":   outLayer.LayerID,
+				"output_layer_name": outLayer.LayerName,
+				"source_dataset_id": resolved.DatasetID,
+				"source_layer_id":   resolved.LayerID,
+				"engine":            res.Engine,
+				"crs":               res.CRS,
+				"elevation_units":   res.ElevationUnits,
+				"is_estimated":      isEst,
+				"interval":          res.Interval,
+				"index_interval":    res.IndexInterval,
+				"elevation_field":   res.ElevationField,
+				"feature_count":     len(contours),
+				"index_count":       res.IndexCount,
+				"output_format":     req.OutputFormat,
+				"gpkg_path":         res.GPKGPath,
+				"geojson_path":      res.GeoJSONPath,
+			}
+			if reconMeta != nil {
+				outCfg["mode"] = reconMeta.Mode
+				outCfg["reconstruction_method"] = reconMeta.ReconstructionMethod
+				outCfg["elevation_source"] = reconMeta.ElevationSource
+				outCfg["accuracy_category"] = reconMeta.AccuracyCategory
+				outCfg["quality"] = reconMeta.Quality
+				if reconMeta.Inspection != nil {
+					outCfg["input_class"] = reconMeta.Inspection.InputClass
+					outCfg["content_type"] = reconMeta.Inspection.ContentType
+					outCfg["limitations"] = reconMeta.Inspection.Limitations
+				}
+			}
+			return outCfg, nil
+		}
+
+		contours, err := gis.GenerateContourLines(p, srcBounds, req.Interval)
+		if err != nil {
+			return nil, err
 		}
 		outLayer, err := s.saveVectorOutputLayer(wCtx, j.JobID, userID, req.MapID, outName, "LineString", srcCRS, contours)
 		if err != nil {
@@ -1370,26 +1815,181 @@ func (s *ProcessingService) SubmitRasterHillshade(ctx context.Context, userID, s
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	resolved := s.resolveTerrainInput(ctx, userID, req.MapID, req.LayerID, req.RasterDatasetID, req.ElevationDatasetID)
+	srcPath := resolved.SrcPath
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	useReconstruction := mode == "ai_assisted" || mode == "multi_image" || mode == "auto" || mode == "accurate"
+	useTerrainEngine := req.StrictDEM || isGeoTIFFRasterPath(srcPath) || useReconstruction
+	if req.StrictDEM && !useReconstruction {
+		if strings.TrimSpace(srcPath) == "" {
+			return nil, models.ErrNotFound
+		}
+		insp, err := gis.InspectDEMRaster(ctx, srcPath)
+		if err != nil {
+			return nil, err
+		}
+		if insp == nil || insp.Inspection == nil || !insp.Inspection.ValidDEM {
+			msg := "Raster is not a valid elevation DEM"
+			if insp != nil && insp.Inspection != nil && insp.Inspection.Error != "" {
+				msg = insp.Inspection.Error
+			}
+			return nil, &gis.TerrainValidationError{
+				Code:    "INVALID_DEM_RASTER",
+				Message: msg,
+				Field:   "raster_dataset_id",
+			}
+		}
+	}
+
+	computeEdges := true
+	if req.ComputeEdges != nil {
+		computeEdges = *req.ComputeEdges
+	}
+	transparentNoData := true
+	if req.TransparentNoData != nil {
+		transparentNoData = *req.TransparentNoData
+	}
+
 	job, err := s.CreateProcessingJob(ctx, userID, req.MapID, "", "raster_hillshade", map[string]interface{}{
-		"raster_dataset_id": req.RasterDatasetID,
-		"azimuth":           req.Azimuth,
-		"altitude":          req.Altitude,
-		"z_factor":          req.ZFactor,
-		"output_name":       req.OutputName,
-	}, []models.ProcessingJobInput{{DatasetID: req.RasterDatasetID, InputRole: "raster"}})
+		"raster_dataset_id":  resolved.DatasetID,
+		"layer_id":           resolved.LayerID,
+		"mode":               mode,
+		"engine":             req.Engine,
+		"algorithm":          req.Algorithm,
+		"azimuth":            req.Azimuth,
+		"altitude":           req.Altitude,
+		"z_factor":           req.ZFactor,
+		"scale":              req.Scale,
+		"multidirectional":   req.Multidirectional,
+		"compute_edges":      computeEdges,
+		"output_resolution":  req.OutputResolution,
+		"brightness":         req.Brightness,
+		"contrast":           req.Contrast,
+		"transparent_nodata": transparentNoData,
+		"output_name":        req.OutputName,
+	}, []models.ProcessingJobInput{{DatasetID: resolved.DatasetID, LayerID: resolved.LayerID, InputRole: "raster"}})
 	if err != nil {
 		return nil, err
 	}
 	return s.QueueProcessingJob(ctx, job, userID, sessionID, true, func(wCtx context.Context, j *models.ProcessingJob) (map[string]interface{}, error) {
-		srcPath, srcBounds, srcCRS := s.resolveRasterPathAndBounds(req.RasterDatasetID)
-		outPath := filepath.Join(s.tempDir, "jobs", j.JobID, "raster_hillshade.png")
-		w, h, err := gis.GenerateHillshadeRaster(srcPath, req.Azimuth, req.Altitude, req.ZFactor, outPath)
-		if err != nil {
-			return nil, err
+		p := resolved.SrcPath
+		srcBounds := resolved.Bounds
+		srcCRS := resolved.CRS
+		if len(srcBounds) != 4 {
+			_, fb, fc := s.resolveRasterPathAndBounds(resolved.DatasetID)
+			srcBounds = fb
+			if srcCRS == "" {
+				srcCRS = fc
+			}
 		}
 		outName := req.OutputName
 		if outName == "" {
 			outName = "Terrain Hillshade"
+		}
+
+		if useTerrainEngine {
+			jobDir := filepath.Join(s.tempDir, "jobs", j.JobID)
+			demPathForTerrain := p
+			var reconMeta *gis.TerrainReconstructResult
+			if useReconstruction {
+				var imgPaths []string
+				for _, id := range req.InputDatasetIDs {
+					if ip := s.resolveDEMSourcePath(id); ip != "" {
+						imgPaths = append(imgPaths, ip)
+					}
+				}
+				reconDEM := filepath.Join(jobDir, "reconstructed_dem.tif")
+				rRes, rErr := gis.ReconstructTerrainSurface(wCtx, gis.TerrainReconstructParams{
+					RasterPath:            p,
+					OutputDEMPath:         reconDEM,
+					Mode:                  mode,
+					Bounds:                srcBounds,
+					CRS:                   srcCRS,
+					ElevationDatasetPath:  resolved.AssocDEMPath,
+					InputImagePaths:       imgPaths,
+					ReferenceMinElevation: req.ReferenceMinElevation,
+					ReferenceMaxElevation: req.ReferenceMaxElevation,
+				})
+				if rErr != nil {
+					return nil, rErr
+				}
+				reconMeta = rRes
+				demPathForTerrain = rRes.DEMPath
+			}
+
+			outTIF := filepath.Join(jobDir, "hillshade.tif")
+			outPNG := filepath.Join(jobDir, "hillshade_preview.png")
+			res, err := gis.GenerateTerrainHillshade(wCtx, demPathForTerrain, outTIF, outPNG, gis.TerrainHillshadeParams{
+				Engine:            req.Engine,
+				Algorithm:         req.Algorithm,
+				Azimuth:           req.Azimuth,
+				Altitude:          req.Altitude,
+				ZFactor:           req.ZFactor,
+				Scale:             req.Scale,
+				Multidirectional:  req.Multidirectional,
+				ComputeEdges:      computeEdges,
+				OutputResolution:  req.OutputResolution,
+				Brightness:        req.Brightness,
+				Contrast:          req.Contrast,
+				TransparentNoData: transparentNoData,
+			})
+			if err != nil {
+				return nil, err
+			}
+			boundsToUse := srcBounds
+			if len(res.Bounds) == 4 {
+				boundsToUse = res.Bounds
+			}
+			crsToUse := srcCRS
+			if res.CRS != "" {
+				crsToUse = res.CRS
+			}
+			ds, outLayer, err := s.saveRasterOutputDatasetAndLayer(wCtx, j.JobID, sessionID, req.MapID, outName, outPNG, crsToUse, boundsToUse, res.Width, res.Height)
+			if err != nil {
+				return nil, err
+			}
+			layerID := ""
+			if outLayer != nil {
+				layerID = outLayer.LayerID
+			}
+			isEst := reconMeta != nil && reconMeta.IsEstimated
+			outCfg := map[string]interface{}{
+				"output_dataset_id":  ds.ID,
+				"output_layer_id":    layerID,
+				"output_layer_name":  outName,
+				"source_dataset_id":  resolved.DatasetID,
+				"source_layer_id":    resolved.LayerID,
+				"engine":             res.Engine,
+				"algorithm":          res.Algorithm,
+				"effective_z_factor": res.EffectiveZFactor,
+				"is_estimated":       isEst,
+				"relief_type":        map[bool]string{true: "RELATIVE_RELIEF_VISUALIZATION", false: "ACCURATE_TERRAIN_ILLUMINATION"}[isEst],
+				"geotiff_path":       res.GeoTIFFPath,
+				"png_path":           res.PNGPath,
+				"bounds":             boundsToUse,
+				"crs":                crsToUse,
+				"width":              res.Width,
+				"height":             res.Height,
+			}
+			if reconMeta != nil {
+				outCfg["mode"] = reconMeta.Mode
+				outCfg["reconstruction_method"] = reconMeta.ReconstructionMethod
+				outCfg["elevation_source"] = reconMeta.ElevationSource
+				outCfg["accuracy_category"] = reconMeta.AccuracyCategory
+				outCfg["quality"] = reconMeta.Quality
+				if reconMeta.Inspection != nil {
+					outCfg["input_class"] = reconMeta.Inspection.InputClass
+					outCfg["content_type"] = reconMeta.Inspection.ContentType
+					outCfg["limitations"] = reconMeta.Inspection.Limitations
+				}
+			}
+			return outCfg, nil
+		}
+
+		outPath := filepath.Join(s.tempDir, "jobs", j.JobID, "raster_hillshade.png")
+		w, h, err := gis.GenerateHillshadeRaster(p, req.Azimuth, req.Altitude, req.ZFactor, outPath)
+		if err != nil {
+			return nil, err
 		}
 		ds, outLayer, err := s.saveRasterOutputDatasetAndLayer(wCtx, j.JobID, sessionID, req.MapID, outName, outPath, srcCRS, srcBounds, w, h)
 		if err != nil {
@@ -1402,6 +2002,8 @@ func (s *ProcessingService) SubmitRasterHillshade(ctx context.Context, userID, s
 		return map[string]interface{}{
 			"output_dataset_id": ds.ID,
 			"output_layer_id":   layerID,
+			"output_layer_name": outName,
+			"bounds":            srcBounds,
 			"width":             w,
 			"height":            h,
 		}, nil
@@ -1605,16 +2207,22 @@ func (s *ProcessingService) SubmitCalculateGeometry(ctx context.Context, userID,
 		items := gis.CalculateGeometryMetrics(feats, inLayer.CRS)
 		totalArea := 0.0
 		totalLength := 0.0
+		totalAreaSqM := 0.0
+		totalLengthM := 0.0
 		for idx, item := range items {
 			area := toFloatSafe(item.Properties["geom_area"])
 			length := toFloatSafe(item.Properties["geom_length"])
+			areaSqM := toFloatSafe(item.Properties["area_sq_m"])
+			lengthM := toFloatSafe(item.Properties["length_m"])
 			cx := toFloatSafe(item.Properties["centroid_x"])
 			cy := toFloatSafe(item.Properties["centroid_y"])
 			totalArea += area
 			totalLength += length
+			totalAreaSqM += areaSqM
+			totalLengthM += lengthM
 			if idx < 25 {
 				label := featureDisplayName(feats, idx, item.Properties)
-				_ = s.procRepo.AppendJobLog(wCtx, j.JobID, "Geometry", "INFO", fmt.Sprintf("Feature %d (%s): Area=%.6g, Length/Perimeter=%.6g, Centroid=[%.6f, %.6f]", idx+1, label, area, length, cx, cy))
+				_ = s.procRepo.AppendJobLog(wCtx, j.JobID, "Geometry", "INFO", fmt.Sprintf("Feature %d (%s): Area=%.4f km² (%.2f m², geom=%.6g), Length/Perimeter=%.4f km (%.2f m, geom=%.6g), Centroid=[%.6f, %.6f]", idx+1, label, areaSqM/1_000_000.0, areaSqM, area, lengthM/1000.0, lengthM, length, cx, cy))
 			} else if idx == 25 {
 				_ = s.procRepo.AppendJobLog(wCtx, j.JobID, "Geometry", "INFO", fmt.Sprintf("... and %d more features", len(items)-25))
 			}
@@ -1623,13 +2231,17 @@ func (s *ProcessingService) SubmitCalculateGeometry(ctx context.Context, userID,
 		if err != nil {
 			return nil, err
 		}
-		_ = s.procRepo.AppendJobLog(wCtx, j.JobID, "Geometry", "INFO", fmt.Sprintf("Summary (%d features): Total Area=%.6g, Total Length/Perimeter=%.6g -> Output Layer %q", len(items), totalArea, totalLength, outLayer.LayerName))
+		_ = s.procRepo.AppendJobLog(wCtx, j.JobID, "Geometry", "INFO", fmt.Sprintf("Summary (%d features): Total Area=%.4f km² (%.2f m², geom=%.6g), Total Length/Perimeter=%.4f km (%.2f m, geom=%.6g) -> Output Layer %q", len(items), totalAreaSqM/1_000_000.0, totalAreaSqM, totalArea, totalLengthM/1000.0, totalLengthM, totalLength, outLayer.LayerName))
 		return map[string]interface{}{
 			"output_layer_id":   outLayer.LayerID,
 			"output_layer_name": outLayer.LayerName,
 			"feature_count":     len(items),
 			"total_area":        totalArea,
 			"total_length":      totalLength,
+			"total_area_sq_m":   totalAreaSqM,
+			"total_area_sq_km":  totalAreaSqM / 1_000_000.0,
+			"total_length_m":    totalLengthM,
+			"total_length_km":   totalLengthM / 1000.0,
 		}, nil
 	})
 }
@@ -1692,12 +2304,8 @@ func (s *ProcessingService) ExecuteGenericJob(ctx context.Context, userID, sessi
 		if dsID == "" && len(req.InputDatasetIDs) > 0 {
 			dsID = req.InputDatasetIDs[0]
 		}
-		return s.SubmitRasterCalculator(ctx, userID, sessionID, models.RasterCalculatorRequest{
-			MapID:        req.MapID,
-			InputRasters: []string{dsID},
-			Expression:   "A * 1",
-			OutputName:   firstNonEmpty(req.OutputName, "Raster Statistics"),
-		})
+		outName := firstNonEmpty(req.OutputName, fmt.Sprintf("%v", req.Parameters["output_name"]), "Raster Statistics")
+		return s.SubmitRasterStatistics(ctx, userID, sessionID, req.MapID, dsID, outName)
 
 	case "intersection", "union", "difference", "clip", "symmetrical_difference":
 		var oReq models.OverlayRequest

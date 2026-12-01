@@ -22,15 +22,23 @@ import {
   deleteLayerField,
   calculateLayerField,
   exportLayerAttributes,
+  listWorkspaceRecords,
+  exportWorkspaceRecords,
 } from "../../api"
+import {
+  isRasterAttributeLayer,
+  resolveLayerRecordFilterValue,
+} from "../../lib/workspaceLayerRecords"
 
 const OPERATORS = ["=", "!=", ">", "<", ">=", "<=", "LIKE", "IN", "IS NULL", "IS NOT NULL"]
 
 export default function AttributeTablePanel({
+  workspaceId,
   layer,
   selectedFeatureIds = [],
   onSelectFeatures,
   onZoomToFeature,
+  onOpenInWorkspaceRecords,
   onFeaturesMutated,
   onClose,
   notify,
@@ -67,21 +75,82 @@ export default function AttributeTablePanel({
   const [editingCell, setEditingCell] = useState(null) // { featureId, fieldName }
   const [editingValue, setEditingValue] = useState("")
 
+  const isRaster = isRasterAttributeLayer(layer)
+  const layerTargetId = resolveLayerRecordFilterValue(layer)
+
   const loadData = async () => {
-    if (!layer?.layer_id) return
+    if (!layerTargetId) return
     setLoading(true)
     try {
-      const data = await filterLayerAttributes(layer.layer_id, {
-        filters: activeFilters,
-        search,
-        page,
-        page_size: pageSize,
-        sort_by: sortBy,
-        sort_order: sortOrder,
-      })
-      setFields(data?.fields || [])
-      setRows(data?.rows || [])
-      setTotal(data?.total || 0)
+      if (isRaster) {
+        if (!workspaceId) {
+          setFields([])
+          setRows([])
+          setTotal(0)
+          return
+        }
+        const data = await listWorkspaceRecords(workspaceId, {
+          layer_id: layerTargetId,
+          search: search.trim() || undefined,
+          page,
+          page_size: pageSize,
+          sort_by: sortBy === "feature_id" ? "record_type" : sortBy,
+          sort_direction: sortOrder,
+        })
+        const recs = data?.records || []
+        setFields([
+          { field_name: "record_type" },
+          { field_name: "display_name" },
+          { field_name: "status" },
+          { field_name: "dimensions" },
+          { field_name: "crs" },
+          { field_name: "bounds_or_coords" },
+          { field_name: "result_summary" },
+        ])
+        setRows(
+          recs.map((rec) => {
+            const dims = rec.width && rec.height ? `${rec.width} × ${rec.height} px` : rec.attributes?.dimensions || ""
+            const boundsOrCoords =
+              Array.isArray(rec.bounds) && rec.bounds.length === 4
+                ? `[${rec.bounds.map((v) => Number(v).toFixed(4)).join(", ")}]`
+                : Array.isArray(rec.coordinates) && rec.coordinates.length >= 2
+                  ? `${Number(rec.coordinates[1]).toFixed(5)}, ${Number(rec.coordinates[0]).toFixed(5)}`
+                  : ""
+            return {
+              feature_id: rec.source_feature_id || rec.id,
+              record_id: rec.id,
+              geometry_type: rec.geometry_type || (rec.record_type === "raster" ? "RasterBounds" : rec.record_type),
+              geometry: Array.isArray(rec.coordinates)
+                ? { type: "Point", coordinates: rec.coordinates }
+                : undefined,
+              bounds: rec.bounds,
+              rawRecord: rec,
+              properties: {
+                record_type: rec.record_type,
+                display_name: rec.display_name,
+                status: rec.status,
+                dimensions: dims,
+                crs: rec.crs || "",
+                bounds_or_coords: boundsOrCoords,
+                result_summary: rec.result_summary || rec.notes || "",
+              },
+            }
+          })
+        )
+        setTotal(data?.total ?? recs.length)
+      } else {
+        const data = await filterLayerAttributes(layer.layer_id, {
+          filters: activeFilters,
+          search,
+          page,
+          page_size: pageSize,
+          sort_by: sortBy,
+          sort_order: sortOrder,
+        })
+        setFields(data?.fields || [])
+        setRows(data?.rows || [])
+        setTotal(data?.total || 0)
+      }
     } catch (err) {
       notify?.(err?.response?.data?.error?.message || "Failed loading attribute table", "error")
     } finally {
@@ -91,7 +160,7 @@ export default function AttributeTablePanel({
 
   useEffect(() => {
     loadData()
-  }, [layer?.layer_id, page, pageSize, sortBy, sortOrder, activeFilters])
+  }, [workspaceId, layerTargetId, isRaster, page, pageSize, sortBy, sortOrder, activeFilters])
 
   if (!layer) return null
 
@@ -181,14 +250,19 @@ export default function AttributeTablePanel({
 
   const handleExport = async (format) => {
     try {
-      const blob = await exportLayerAttributes(layer.layer_id, {
-        format,
-        featureIds: selectedFeatureIds,
-      })
+      const blob = isRaster
+        ? await exportWorkspaceRecords(workspaceId, {
+            format,
+            layer_id: layerTargetId,
+          })
+        : await exportLayerAttributes(layer.layer_id, {
+            format,
+            featureIds: selectedFeatureIds,
+          })
       const url = URL.createObjectURL(blob)
       const a = document.createElement("a")
       a.href = url
-      a.download = `${layer.layer_name.replace(/\s+/g, "_")}_attributes.${format}`
+      a.download = `${(layer.layer_name || "layer").replace(/\s+/g, "_")}_attributes.${format}`
       a.click()
       URL.revokeObjectURL(url)
       notify?.(`Exported attributes as ${format.toUpperCase()}`)
@@ -258,42 +332,57 @@ export default function AttributeTablePanel({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowFilters((p) => !p)}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border text-[11px] font-medium ${
-              activeFilters.length > 0
-                ? "border-[#3ecf8e] bg-[#3ecf8e]/15 text-[#3ecf8e]"
-                : "border-neutral-200 dark:border-[#303030] text-neutral-700 dark:text-neutral-300"
-            }`}
-          >
-            <Filter className="size-3" />
-            <span>Filter {activeFilters.length > 0 ? `(${activeFilters.length})` : ""}</span>
-          </button>
+          {onOpenInWorkspaceRecords && (
+            <button
+              type="button"
+              onClick={() => onOpenInWorkspaceRecords(layer)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border border-[#3ecf8e]/40 bg-[#3ecf8e]/10 text-[#3ecf8e] text-[11px] font-medium hover:bg-[#3ecf8e]/20"
+              title="Open this layer in Workspace Records (F6)"
+            >
+              <span>Workspace Records (F6)</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowAddField((p) => !p)
-              setShowCalculator(false)
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border border-neutral-200 dark:border-[#303030] text-[11px] font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-[#252525]"
-          >
-            <Plus className="size-3" />
-            <span>Add Field</span>
-          </button>
+          {!isRaster && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowFilters((p) => !p)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border text-[11px] font-medium ${
+                  activeFilters.length > 0
+                    ? "border-[#3ecf8e] bg-[#3ecf8e]/15 text-[#3ecf8e]"
+                    : "border-neutral-200 dark:border-[#303030] text-neutral-700 dark:text-neutral-300"
+                }`}
+              >
+                <Filter className="size-3" />
+                <span>Filter {activeFilters.length > 0 ? `(${activeFilters.length})` : ""}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setShowCalculator((p) => !p)
-              setShowAddField(false)
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border border-neutral-200 dark:border-[#303030] text-[11px] font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-[#252525]"
-          >
-            <Calculator className="size-3" />
-            <span>Calculate</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddField((p) => !p)
+                  setShowCalculator(false)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border border-neutral-200 dark:border-[#303030] text-[11px] font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-[#252525]"
+              >
+                <Plus className="size-3" />
+                <span>Add Field</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCalculator((p) => !p)
+                  setShowAddField(false)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border border-neutral-200 dark:border-[#303030] text-[11px] font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-[#252525]"
+              >
+                <Calculator className="size-3" />
+                <span>Calculate</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -477,7 +566,7 @@ export default function AttributeTablePanel({
                         <span>{fn}</span>
                         <ArrowUpDown className="size-3 opacity-60" />
                       </button>
-                      {fldObj && (
+                      {fldObj && !isRaster && fldObj.field_id && (
                         <button
                           type="button"
                           onClick={() => handleDeleteField(fldObj)}
@@ -524,6 +613,7 @@ export default function AttributeTablePanel({
                         key={fn}
                         className="p-2 text-neutral-900 dark:text-neutral-100"
                         onDoubleClick={(e) => {
+                          if (isRaster) return
                           e.stopPropagation()
                           setEditingCell({ featureId: row.feature_id, fieldName: fn })
                           setEditingValue(cellVal === null || cellVal === undefined ? "" : String(cellVal))
@@ -551,8 +641,8 @@ export default function AttributeTablePanel({
                             </button>
                           </div>
                         ) : (
-                          <span title="Double-click to edit cell">
-                            {cellVal === null || cellVal === undefined ? "—" : String(cellVal)}
+                          <span title={isRaster ? "" : "Double-click to edit cell"}>
+                            {cellVal === null || cellVal === undefined || cellVal === "" ? "—" : String(cellVal)}
                           </span>
                         )}
                       </td>
@@ -561,9 +651,9 @@ export default function AttributeTablePanel({
                   <td className="p-2 text-right" onClick={(e) => e.stopPropagation()}>
                     <button
                       type="button"
-                      onClick={() => onZoomToFeature?.(row)}
+                      onClick={() => onZoomToFeature?.(row.rawRecord || row)}
                       className="p-1 rounded hover:bg-neutral-200 dark:hover:bg-[#2c2c2c] text-[#3ecf8e]"
-                      title="Zoom to feature on map"
+                      title="Zoom to record on map"
                     >
                       <Navigation className="size-3.5" />
                     </button>
@@ -574,7 +664,9 @@ export default function AttributeTablePanel({
             {rows.length === 0 && !loading && (
               <tr>
                 <td colSpan={allFieldNames.length + 4} className="p-6 text-center text-neutral-400">
-                  No features found in this layer. Use the Vector Editing toolbar on the map to draw points, lines, or polygons.
+                  {isRaster
+                    ? "No metadata, control points, or analysis records found for this raster layer yet."
+                    : "No features found in this layer. Use the Vector Editing toolbar on the map to draw points, lines, or polygons."}
                 </td>
               </tr>
             )}

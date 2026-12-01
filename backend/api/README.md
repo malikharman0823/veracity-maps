@@ -52,6 +52,7 @@ and response behavior.
     - `/datasets/{id}/workspace/members/{member_id}`: Patches or detaches a member (`PATCH`, `DELETE`).
     - `/datasets/{id}/workspace/state`: Updates workspace view/camera configuration (`PATCH`).
     - `/datasets/{id}/workspace/records`: Returns searchable/paginated database records (`GET`).
+    - `/processing/*`, `/analysis/*`, `/raster/*`, `/terrain/*`, `/jobs*`: Public discovery/validation (`GET /processing/algorithms*`, `POST /processing/validate`, `GET /terrain/engines`) plus authenticated (`401 UNAUTHORIZED` when unauthenticated) GIS processing, terrain analysis, and job management endpoints.
     - `/icons`: Lists available map icons (`GET`).
     - `/icons/{name}`: Streams icon image asset (`GET`).
 - **Error Handling**: Non-matching routes return HTTP 404 `NOT_FOUND` via `models.WriteError`.
@@ -62,7 +63,7 @@ and response behavior.
 - **Key Structs**:
   - `Middleware`: Holds a reference to the `SessionRepository`.
 - **Core Functions**:
-  - `CORS(next http.Handler) http.Handler`: Injects `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods`, and `Access-Control-Allow-Headers` (including `X-Session-ID`). Intercepts preflight `OPTIONS` requests with HTTP 204.
+  - `CORS(next http.Handler) http.Handler`: Enforces an origin allowlist via `isAllowedOrigin(origin, r)` (same-host `r.Host`, loopback/`localhost` dev origins, `APP_PUBLIC_URL`, and comma-separated `ALLOWED_ORIGINS`). Sets `Vary: Origin`, `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials: true`, `Access-Control-Allow-Methods`, and `Access-Control-Allow-Headers` for allowed origins; omits CORS allow headers for untrusted origins and returns `403 Forbidden` on disallowed preflight `OPTIONS` requests.
   - `Recovery(next http.Handler) http.Handler`: Captures runtime panics, logs stack traces, and returns HTTP 500 `INTERNAL_ERROR`.
   - `Session(next http.Handler) http.Handler`: Checks for `X-Session-ID` header or `session_id` query parameter; if absent or expired, creates a fresh session automatically and sets the response header.
 

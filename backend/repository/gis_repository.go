@@ -1440,7 +1440,7 @@ func (r *MSSQLGISRepository) CreateFeature(ctx context.Context, userID string, r
 			bbox_minx, bbox_miny, bbox_maxx, bbox_maxy, attributes,
 			created_by, updated_by, created_at, updated_at
 		) VALUES (
-			@p1, @p2, geometry::STGeomFromText(@p3, @p4).MakeValid(), @p5, @p6, @p4,
+			@p1, @p2, CASE WHEN @p3 = '' THEN NULL ELSE geometry::STGeomFromText(@p3, @p4).MakeValid() END, @p5, @p6, @p4,
 			@p7, @p8, @p9, @p10, @p11,
 			@p12, @p12, @p13, @p13
 		);
@@ -1450,6 +1450,15 @@ func (r *MSSQLGISRepository) CreateFeature(ctx context.Context, userID string, r
 		minX, minY, maxX, maxY, string(attrBytes),
 		userID, now,
 	)
+	if err != nil && wkt != "" {
+		// Fallback: if SQL Server STGeomFromText rejects a complex/hole WKT ring,
+		// persist the feature with NULL SQL geometry so its GeoJSON still renders on MapLibre.
+		_, err = tx.ExecContext(ctx, query,
+			fid, req.LayerID, "", srid, string(geomBytes), req.Geometry.Type,
+			minX, minY, maxX, maxY, string(attrBytes),
+			userID, now,
+		)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed inserting feature: %w", err)
 	}

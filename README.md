@@ -148,7 +148,8 @@ Edit `.env` in the repository root to customize server behavior:
 | `PORT` | `8000` | HTTP port for the application, API, and tile server. |
 | `HOST` | `0.0.0.0` | Bind address (`0.0.0.0` allows LAN devices & Viewscape to connect). |
 | `APP_ENV` | `development` | `development` allows local file-backed storage when MSSQL is offline; `production` requires a live MSSQL database. |
-| `APP_PUBLIC_URL` | `http://localhost:8000` | Base URL used in emails and share links. Set to `http://<your-lan-ip>:8000` or your domain for external access. |
+| `APP_PUBLIC_URL` | `http://localhost:8000` | Base URL used in emails, share links, and CORS allowlist. Set to `http://<your-lan-ip>:8000` or your domain for external access. |
+| `ALLOWED_ORIGINS` | *(empty)* | Optional comma-separated list of additional trusted CORS origins (same-host, `localhost`/`127.0.0.1`, and `APP_PUBLIC_URL` are allowed automatically). |
 | `FRONTEND_DIST_DIR` | `../frontend/dist` | Optional custom path to the built React SPA directory. |
 | `SESSION_STORAGE_DIR` | `temp/sessions` | Ephemeral per-session working directory (relative to `backend/`). |
 | `UPLOAD_DIR` | `storage/uploads` | Uploaded dataset storage path. |

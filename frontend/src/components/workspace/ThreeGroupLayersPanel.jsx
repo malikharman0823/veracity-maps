@@ -33,6 +33,7 @@ import {
   duplicateGISLayer,
 } from "../../api"
 import LayerRasterToolsPanel from "./LayerRasterToolsPanel"
+import { normalizeRasterAttributeLayer } from "../../lib/workspaceLayerRecords"
 
 export default function ThreeGroupLayersPanel({
   mapId,
@@ -690,7 +691,13 @@ export default function ThreeGroupLayersPanel({
                             </button>
                           </div>
                         ) : (
-                          <div className="truncate font-medium text-neutral-800 dark:text-neutral-100">
+                          <div
+                            onClick={() => {
+                              const normalized = normalizeRasterAttributeLayer(entry)
+                              if (normalized) onSelectGISLayer?.(normalized)
+                            }}
+                            className="truncate font-medium text-neutral-800 dark:text-neutral-100 cursor-pointer"
+                          >
                             {entry.name}
                           </div>
                         )}
@@ -915,6 +922,17 @@ export default function ThreeGroupLayersPanel({
                 className="w-full px-3 py-1.5 text-left hover:bg-[#3ecf8e]/15 flex items-center gap-2 cursor-pointer"
               >
                 <Compass className="size-3.5 text-[#3ecf8e]" /> Georeference Raster
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = normalizeRasterAttributeLayer(contextMenu.item)
+                  if (target) onOpenAttributeTable?.(target)
+                  setContextMenu(null)
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-[#3ecf8e]/15 flex items-center gap-2 cursor-pointer"
+              >
+                <Table2 className="size-3.5 text-sky-400" /> Attribute Table
               </button>
               {contextMenu.item.entryKind === "member" && (
                 <>

@@ -1017,25 +1017,30 @@ export async function resetRasterTransform(datasetId) {
   return response.data.data
 }
 
+import { formatApiErrorDetails } from "./lib/apiError.js"
+
 export function readableApiError(error, fallbackMessage) {
   const data = error.response?.data
   const apiError = data?.error
   if (typeof apiError === "string") {
     return {
       message: apiError,
-      details: data?.message || "Please check the file and try again.",
+      details: formatApiErrorDetails(data?.message, "Please check the file and try again."),
     }
   }
   if (apiError && typeof apiError === "object") {
     return {
-      message: apiError.message || apiError.code || fallbackMessage,
-      details: apiError.details || apiError.code || "Please check the file and try again.",
+      message: String(apiError.message || apiError.code || fallbackMessage),
+      details: formatApiErrorDetails(
+        apiError.details,
+        apiError.code || "Please check the file and try again."
+      ),
     }
   }
   if (data?.message) {
     return {
-      message: data.message,
-      details: data.details || "Please try again.",
+      message: String(data.message),
+      details: formatApiErrorDetails(data.details, "Please try again."),
     }
   }
   if (!error.response) {
@@ -2190,6 +2195,57 @@ export async function exportCustomLocalTilesZip(payload) {
     filename: match ? match[1] : "veracity_webtiles_xyz.zip",
   }
 }
+
+export async function getTerrainEngines() {
+  const response = await client.get("/api/terrain/engines")
+  return response.data.data
+}
+
+export async function inspectTerrainDEM(rasterDatasetId) {
+  const response = await client.post("/api/terrain/inspect", {
+    raster_dataset_id: rasterDatasetId,
+  })
+  return response.data.data
+}
+
+export async function inspectTerrainLayer(payload) {
+  const response = await client.post("/api/terrain/inspect-layer", payload)
+  return response.data.data
+}
+
+export async function reconstructTerrainSurface(payload) {
+  const response = await client.post("/api/terrain/reconstruct", payload)
+  return response.data.data
+}
+
+export async function recommendTerrainParameters(rasterDatasetId) {
+  const response = await client.post("/api/terrain/recommend", {
+    raster_dataset_id: rasterDatasetId,
+  })
+  return response.data.data
+}
+
+export async function runTerrainHillshade(payload) {
+  const response = await client.post("/api/terrain/hillshade", payload)
+  return response.data.data
+}
+
+export async function runTerrainContours(payload) {
+  const response = await client.post("/api/terrain/contours", payload)
+  return response.data.data
+}
+
+export async function downloadTerrainJobOutput(jobId, format = "geotiff") {
+  const response = await client.get(
+    `/api/terrain/jobs/${encodeURIComponent(jobId)}/download`,
+    {
+      params: { format },
+      responseType: "blob",
+    }
+  )
+  return response.data
+}
+
 
 
 

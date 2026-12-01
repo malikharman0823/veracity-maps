@@ -34,7 +34,6 @@ const CATEGORY_BUCKETS = [
   { id: "vector_table", label: "Vector Table", ids: ["calculate_geometry"] },
   { id: "raster_analysis", label: "Raster Analysis", ids: ["raster_calculator", "raster_statistics"] },
   { id: "raster_tools", label: "Raster Tools", ids: ["raster_clip", "raster_reproject", "raster_resample"] },
-  { id: "raster_terrain", label: "Raster Terrain", ids: ["raster_hillshade", "raster_contours"] },
 ]
 
 const ALLOWED_ALG_IDS = new Set(CATEGORY_BUCKETS.flatMap((b) => b.ids))
@@ -75,6 +74,27 @@ export default function DockedProcessingToolbox({
     () => layers.filter((l) => l.layer_type === "vector" || !l.layer_type),
     [layers]
   )
+  const georefRasterLayers = useMemo(
+    () =>
+      layers.filter(
+        (l) =>
+          l.layer_type === "raster" &&
+          ((Array.isArray(l.bounds) && l.bounds.length === 4) ||
+            (Array.isArray(l.metadata?.coordinates) && l.metadata.coordinates.length === 4))
+      ),
+    [layers]
+  )
+  const isOverlayAlg = useMemo(
+    () =>
+      ["difference", "clip", "intersection", "union", "symmetrical_difference"].includes(
+        selectedAlg?.algorithm_id
+      ),
+    [selectedAlg]
+  )
+  const selectableOverlayLayers = useMemo(
+    () => [...vectorLayers, ...georefRasterLayers],
+    [vectorLayers, georefRasterLayers]
+  )
 
   const refreshHistory = () => {
     listProcessingJobs(mapId ? { map_id: mapId, limit: 25 } : { limit: 25 })
@@ -107,8 +127,17 @@ export default function DockedProcessingToolbox({
     setActiveJob(null)
     setJobLogs([])
     const initial = {}
-    const defaultLayerId = activeLayer?.layer_id || vectorLayers[0]?.layer_id || layers[0]?.layer_id || ""
-    const secondLayerId = vectorLayers[1]?.layer_id || defaultLayerId
+    const isOverlay = ["difference", "clip", "intersection", "union", "symmetrical_difference"].includes(
+      alg.algorithm_id
+    )
+    const candidatePool = isOverlay ? [...vectorLayers, ...georefRasterLayers] : vectorLayers
+    const defaultLayerId =
+      (activeLayer && candidatePool.some((l) => l.layer_id === activeLayer.layer_id) && activeLayer.layer_id) ||
+      vectorLayers[0]?.layer_id ||
+      candidatePool[0]?.layer_id ||
+      ""
+    const secondLayerId =
+      candidatePool.find((l) => l.layer_id !== defaultLayerId)?.layer_id || ""
     const defaultDatasetId = datasets[0]?.dataset_id || datasets[0]?.id || ""
 
     for (const p of alg.parameters || []) {
@@ -412,10 +441,12 @@ export default function DockedProcessingToolbox({
                         onChange={(e) => setParams((prev) => ({ ...prev, [p.name]: e.target.value }))}
                         className="w-full h-7 px-2 rounded-[4px] bg-neutral-50 dark:bg-[#161616] border border-neutral-300 dark:border-[#363636] text-[11px]"
                       >
-                        <option value="">Select vector layer…</option>
-                        {vectorLayers.map((l) => (
+                        <option value="">{isOverlayAlg ? "Select vector or raster layer…" : "Select vector layer…"}</option>
+                        {(isOverlayAlg ? selectableOverlayLayers : vectorLayers).map((l) => (
                           <option key={l.layer_id} value={l.layer_id}>
-                            {l.layer_name} ({l.geometry_type || "Vector"})
+                            {l.layer_type === "raster"
+                              ? `${l.layer_name} (Raster footprint)`
+                              : `${l.layer_name} (${l.geometry_type || "Vector"} · ${l.feature_count ?? 0})`}
                           </option>
                         ))}
                       </select>

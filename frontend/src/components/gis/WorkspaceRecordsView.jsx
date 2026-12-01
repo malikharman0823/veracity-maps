@@ -1,10 +1,11 @@
-import React, { useEffect, useState, useCallback } from "react"
+import React, { useEffect, useState, useCallback, useMemo } from "react"
 import {
   Database,
   Layers,
   Image as ImageIcon,
   Crosshair,
   MapPin,
+  BarChart3,
   Search,
   Plus,
   Download,
@@ -31,9 +32,11 @@ import {
   updateWorkspaceLayer,
   readableApiError,
 } from "../../api"
+import { buildWorkspaceLayerFilterOptions } from "../../lib/workspaceLayerRecords"
 
 const TABS = [
   { id: "all", label: "All Records", icon: Database, countKey: "all" },
+  { id: "analysis", label: "Analysis Results", icon: BarChart3, countKey: "analysis" },
   { id: "vector", label: "Vectors", icon: Layers, countKey: "vectors" },
   { id: "raster", label: "Rasters", icon: ImageIcon, countKey: "rasters" },
   { id: "control_point", label: "Control Points", icon: Crosshair, countKey: "control_points" },
@@ -92,18 +95,23 @@ function formatCellValue(record, col) {
 export default function WorkspaceRecordsView({
   workspaceId,
   gisLayers = [],
+  members = [],
+  initialTab = "",
+  initialLayerFilter = "",
+  initialFilterTick = 0,
   refreshKey = 0,
   selectedFeatureIds = [],
   onSelectFeatureIds,
   onOpenAddDataset,
   onLocateRecord,
+  onToggleMemberVisibility,
   onLayerVisibilityChanged,
   onRecordsMutated,
   notify,
 }) {
   const [activeTab, setActiveTab] = useState("all")
   const [records, setRecords] = useState([])
-  const [counts, setCounts] = useState({ all: 0, vectors: 0, rasters: 0, control_points: 0, user_icons: 0 })
+  const [counts, setCounts] = useState({ all: 0, analysis: 0, vectors: 0, rasters: 0, control_points: 0, user_icons: 0 })
   const [columns, setColumns] = useState([])
   const [visibleCols, setVisibleCols] = useState({})
   const [columnsMenuOpen, setColumnsMenuOpen] = useState(false)
@@ -170,6 +178,18 @@ export default function WorkspaceRecordsView({
       setLoading(false)
     }
   }, [workspaceId, activeTab, layerFilter, search, statusFilter, page, pageSize, sortBy, sortDirection])
+
+  const layerOptions = useMemo(
+    () => buildWorkspaceLayerFilterOptions(gisLayers, members),
+    [gisLayers, members]
+  )
+
+  useEffect(() => {
+    if (!initialFilterTick) return
+    if (initialTab) setActiveTab(initialTab)
+    if (initialLayerFilter !== undefined) setLayerFilter(initialLayerFilter)
+    setPage(1)
+  }, [initialFilterTick, initialTab, initialLayerFilter])
 
   useEffect(() => {
     loadSchema()
@@ -247,11 +267,20 @@ export default function WorkspaceRecordsView({
   }
 
   const handleToggleLayerVis = async (rec) => {
-    if (!rec.workspace_layer_id) return
+    if (!rec.workspace_layer_id && !rec.dataset_id) return
     try {
-      await updateWorkspaceLayer(workspaceId, rec.workspace_layer_id, {
-        visibility: !rec.visibility,
-      })
+      if (
+        rec.record_type === "raster" &&
+        rec.dataset_id &&
+        (!rec.workspace_layer_id || rec.workspace_layer_id === rec.dataset_id) &&
+        onToggleMemberVisibility
+      ) {
+        await onToggleMemberVisibility(rec.dataset_id, !rec.visibility)
+      } else {
+        await updateWorkspaceLayer(workspaceId, rec.workspace_layer_id, {
+          visibility: !rec.visibility,
+        })
+      }
       onLayerVisibilityChanged?.()
       await loadRecords()
     } catch (err) {
@@ -400,9 +429,9 @@ export default function WorkspaceRecordsView({
           className="px-2.5 py-1.5 rounded-[6px] text-xs bg-white dark:bg-[#1e2026] border border-neutral-200 dark:border-[#2e323a] text-neutral-800 dark:text-neutral-200"
         >
           <option value="">All Layers</option>
-          {gisLayers.map((l) => (
-            <option key={l.layer_id} value={l.layer_name}>
-              {l.layer_name}
+          {layerOptions.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
             </option>
           ))}
         </select>
@@ -417,6 +446,7 @@ export default function WorkspaceRecordsView({
         >
           <option value="">All Statuses</option>
           <option value="active">Active</option>
+          <option value="completed">Completed</option>
           <option value="georeferenced">Georeferenced</option>
           <option value="unreferenced">Unreferenced</option>
           <option value="paired">Paired</option>
@@ -547,7 +577,9 @@ export default function WorkspaceRecordsView({
                       {activeColumns.map((col) => (
                         <td
                           key={col.key}
-                          className="px-3 py-2 max-w-[220px] truncate text-neutral-800 dark:text-neutral-200"
+                          className={`px-3 py-2 truncate text-neutral-800 dark:text-neutral-200 ${
+                            col.key === "result_summary" ? "max-w-[380px]" : "max-w-[220px]"
+                          }`}
                           title={formatCellValue(rec, col)}
                         >
                           {col.key === "visibility" ? (
@@ -563,6 +595,14 @@ export default function WorkspaceRecordsView({
                               {rec.visibility ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                               {rec.visibility ? "Visible" : "Hidden"}
                             </button>
+                          ) : col.key === "result_summary" ? (
+                            rec.result_summary ? (
+                              <span className="inline-block px-2 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-[#3ecf8e] font-mono text-[10.5px] font-medium">
+                                {rec.result_summary}
+                              </span>
+                            ) : (
+                              <span className="text-neutral-400">—</span>
+                            )
                           ) : col.key === "status" ? (
                             <span className="px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-[#2a2e37] text-[10px] font-semibold uppercase">
                               {rec.status}

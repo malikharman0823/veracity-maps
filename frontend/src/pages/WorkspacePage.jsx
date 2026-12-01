@@ -43,6 +43,7 @@ import AnnotationReviewPanel from "../components/AnnotationReviewPanel"
 import ReopenProjectModal from "../components/ReopenProjectModal"
 import ShareMapModal from "../components/ShareMapModal"
 import AttributeTablePanel from "../components/gis/AttributeTablePanel"
+import { normalizeRasterAttributeLayer } from "../lib/workspaceLayerRecords"
 import CRSManagerModal from "../components/gis/CRSManagerModal"
 import DatasetBrowserModal from "../components/gis/DatasetBrowserModal"
 import MapLibreGISController from "../components/gis/MapLibreGISController"
@@ -179,6 +180,7 @@ export default function WorkspacePage() {
   const [gisFeaturesRefreshKey, setGisFeaturesRefreshKey] = useState(0)
   const [rasterImageRevisions, setRasterImageRevisions] = useState({})
   const [attributeTableLayer, setAttributeTableLayer] = useState(null)
+  const [recordsFilterPreset, setRecordsFilterPreset] = useState({ tab: "", layer: "", tick: 0 })
   const [styleEditorLayer, setStyleEditorLayer] = useState(null)
   const [crsModalOpen, setCrsModalOpen] = useState(false)
   const [datasetBrowserOpen, setDatasetBrowserOpen] = useState(false)
@@ -1332,7 +1334,12 @@ export default function WorkspacePage() {
           }
         }}
         onOpenAttributeTable={() => {
-          const target = activeGISLayer || gisLayers[0]
+          const target =
+            activeGISLayer ||
+            gisLayers[0] ||
+            (effectiveManifest.members?.[0]
+              ? normalizeRasterAttributeLayer({ entryKind: "member", id: effectiveManifest.members[0].dataset_id, raw: effectiveManifest.members[0] })
+              : null)
           if (target) setAttributeTableLayer(target)
         }}
         onRemoveActiveLayer={async () => {
@@ -1394,7 +1401,12 @@ export default function WorkspacePage() {
         onAddBookmark={handleAddBookmark}
         onToggleRecords={() => handleTogglePanel("records")}
         onOpenAttributeTable={() => {
-          const target = activeGISLayer || gisLayers[0]
+          const target =
+            activeGISLayer ||
+            gisLayers[0] ||
+            (effectiveManifest.members?.[0]
+              ? normalizeRasterAttributeLayer({ entryKind: "member", id: effectiveManifest.members[0].dataset_id, raw: effectiveManifest.members[0] })
+              : null)
           if (target) setAttributeTableLayer((p) => (p ? null : target))
         }}
         onToggleSnap={() => setSnapEnabled((p) => !p)}
@@ -1604,10 +1616,19 @@ export default function WorkspacePage() {
 
               {attributeTableLayer && (
                 <AttributeTablePanel
+                  workspaceId={gisMapId}
                   layer={attributeTableLayer}
                   selectedFeatureIds={selectedFeatureIds}
                   onSelectFeatures={setSelectedFeatureIds}
-                  onZoomToFeature={handleZoomToGISFeature}
+                  onZoomToFeature={(item) =>
+                    item?.geometry ? handleZoomToGISFeature(item) : handleLocateRecord(item)
+                  }
+                  onOpenInWorkspaceRecords={(targetLayer) => {
+                    const filterVal = targetLayer?.layer_id || targetLayer?.dataset_id || targetLayer?.layer_name || ""
+                    const tabVal = targetLayer?.layer_type === "raster" ? "raster" : "all"
+                    setRecordsFilterPreset({ tab: tabVal, layer: filterVal, tick: Date.now() })
+                    updateLayout((p) => (p.recordsOpen ? p : { ...p, recordsOpen: true }))
+                  }}
                   onFeaturesMutated={() => {
                     setGisFeaturesRefreshKey((k) => k + 1)
                     setRecordsRefreshKey((k) => k + 1)
@@ -1657,11 +1678,25 @@ export default function WorkspacePage() {
                       setGisFeaturesRefreshKey((k) => k + 1)
                       refreshGISLayers()
                     }}
-                    onJobCompleted={() => {
+                    onJobCompleted={(job) => {
                       setGisFeaturesRefreshKey((k) => k + 1)
                       setRecordsRefreshKey((k) => k + 1)
                       refreshGISLayers()
                       workspace.refreshManifest().catch(() => undefined)
+                      const numericAlgs = new Set([
+                        "calculate_geometry",
+                        "raster_statistics",
+                        "raster_calculator",
+                        "spatial_join",
+                        "topology",
+                        "centroid",
+                        "proximity",
+                        "distance_matrix",
+                        "nearest_facility",
+                      ])
+                      if (job?.algorithm_name && numericAlgs.has(job.algorithm_name)) {
+                        updateLayout((p) => (p.recordsOpen ? p : { ...p, recordsOpen: true }))
+                      }
                     }}
                     onOpenAttributeTable={(lyr) => {
                       setActiveGISLayer(lyr)
@@ -1717,11 +1752,18 @@ export default function WorkspacePage() {
                   <WorkspaceRecordsView
                     workspaceId={gisMapId}
                     gisLayers={gisLayers}
+                    members={effectiveManifest.members}
+                    initialTab={recordsFilterPreset.tab}
+                    initialLayerFilter={recordsFilterPreset.layer}
+                    initialFilterTick={recordsFilterPreset.tick}
                     refreshKey={recordsRefreshKey}
                     selectedFeatureIds={selectedFeatureIds}
                     onSelectFeatureIds={setSelectedFeatureIds}
                     onOpenAddDataset={() => openUnifiedAddModal(null)}
                     onLocateRecord={handleLocateRecord}
+                    onToggleMemberVisibility={(dsId, visible) =>
+                      workspace.updateMember(dsId, { visible })
+                    }
                     onLayerVisibilityChanged={() => {
                       refreshGISLayers()
                       setGisFeaturesRefreshKey((k) => k + 1)

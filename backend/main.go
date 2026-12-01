@@ -149,6 +149,7 @@ func main() {
 	baseLayerService := services.NewBaseLayerService(baseLayerRepo, repo, mapRepo, cfg)
 	baseLayerHandler := baselayers.NewHandler(baseLayerService)
 	wsRegService := services.NewWorkspaceRegistryService(wsRegRepo, gisService, repo, mapRepo)
+	wsRegService.SetProcessingRepo(procRepo)
 	wsRegHandler := workspaceregistry.NewHandler(wsRegService)
 	exportService.SetGISService(gisService)
 	exportService.SetBaseLayerService(baseLayerService)

@@ -352,13 +352,19 @@ func GetProcessingAlgorithms() []models.ProcessingAlgorithm {
 			AlgorithmID: "raster_contours",
 			Name:        "Contour Lines Generation",
 			Category:    "Data Conversion",
-			Description: "Extracts vector contour isolines at a specified elevation/intensity interval from a raster band using Marching Squares.",
-			Library:     "GDAL Contour",
+			Description: "Extracts accurate elevation contour isolines (GeoPackage & GeoJSON) from DEM/DTM rasters with index contour marking and NoData masking.",
+			Library:     "GDAL Contour / WhiteboxTools",
 			InputType:   "raster",
 			OutputType:  "vector",
 			Parameters: []models.AlgorithmParameterSpec{
-				{Name: "raster_dataset_id", Label: "Input Raster Dataset", Type: "dataset", Required: true},
-				{Name: "interval", Label: "Contour Interval", Type: "number", Required: true, DefaultValue: 25.0, Min: floatPtr(1.0)},
+				{Name: "raster_dataset_id", Label: "Input DEM Raster Dataset", Type: "dataset", Required: true},
+				{Name: "engine", Label: "Processing Engine", Type: "select", Required: false, DefaultValue: "gdal", Options: []string{"gdal", "whitebox"}},
+				{Name: "interval", Label: "Contour Interval (m)", Type: "number", Required: true, DefaultValue: 5.0, Min: floatPtr(0.1)},
+				{Name: "base_contour", Label: "Base Contour Elevation", Type: "number", Required: false, DefaultValue: 0.0},
+				{Name: "index_interval", Label: "Index Contour Interval", Type: "number", Required: false, DefaultValue: 25.0, Min: floatPtr(0.1)},
+				{Name: "output_format", Label: "Export Format", Type: "select", Required: false, DefaultValue: "gpkg", Options: []string{"gpkg", "geojson", "both"}},
+				{Name: "elevation_field", Label: "Elevation Attribute Field", Type: "string", Required: false, DefaultValue: "elevation"},
+				{Name: "smooth", Label: "Mild Line Smoothing", Type: "boolean", Required: false, DefaultValue: false},
 				{Name: "output_name", Label: "Output Contour Layer Name", Type: "string", Required: false, DefaultValue: "Contours"},
 			},
 		},
@@ -366,15 +372,19 @@ func GetProcessingAlgorithms() []models.ProcessingAlgorithm {
 			AlgorithmID: "raster_hillshade",
 			Name:        "Hillshade Terrain Illumination",
 			Category:    "Raster Processing",
-			Description: "Generates a 3D shaded relief raster using Horn's surface normal slope/aspect illumination method.",
-			Library:     "GDAL DEM",
+			Description: "Generates shaded relief GeoTIFF & MapLibre visualization from DEM/DTM elevation data using Horn, Multidirectional, or Zevenbergen-Thorne.",
+			Library:     "GDAL DEM / WhiteboxTools",
 			InputType:   "raster",
 			OutputType:  "raster",
 			Parameters: []models.AlgorithmParameterSpec{
-				{Name: "raster_dataset_id", Label: "Input Elevation/Intensity Raster", Type: "dataset", Required: true},
+				{Name: "raster_dataset_id", Label: "Input DEM Raster", Type: "dataset", Required: true},
+				{Name: "engine", Label: "Processing Engine", Type: "select", Required: false, DefaultValue: "gdal", Options: []string{"gdal", "whitebox", "richdem"}},
+				{Name: "algorithm", Label: "Terrain Derivative Method", Type: "select", Required: false, DefaultValue: "horn", Options: []string{"horn", "multidirectional", "zevenbergen_thorne"}},
 				{Name: "azimuth", Label: "Sun Azimuth Angle (0-360°)", Type: "number", Required: false, DefaultValue: 315.0, Min: floatPtr(0), Max: floatPtr(360)},
 				{Name: "altitude", Label: "Sun Altitude Angle (1-90°)", Type: "number", Required: false, DefaultValue: 45.0, Min: floatPtr(1), Max: floatPtr(90)},
-				{Name: "z_factor", Label: "Vertical Exaggeration (Z-Factor)", Type: "number", Required: false, DefaultValue: 1.0, Min: floatPtr(0.1)},
+				{Name: "z_factor", Label: "Vertical Exaggeration (Z-Factor)", Type: "number", Required: false, DefaultValue: 1.0, Min: floatPtr(0.000001)},
+				{Name: "multidirectional", Label: "Multidirectional Illumination", Type: "boolean", Required: false, DefaultValue: false},
+				{Name: "compute_edges", Label: "Compute Edges (Prevent Black Borders)", Type: "boolean", Required: false, DefaultValue: true},
 				{Name: "output_name", Label: "Output Hillshade Name", Type: "string", Required: false, DefaultValue: "Terrain Hillshade"},
 			},
 		},
@@ -1251,7 +1261,140 @@ func haversineMeters(lat1, lon1, lat2, lon2 float64) float64 {
 	return earthRadius * c
 }
 
+func ringShoelaceCentroid(ring [][]float64) (cx, cy, area float64) {
+	if len(ring) < 3 {
+		return 0, 0, 0
+	}
+	var sumA, sumX, sumY float64
+	n := len(ring)
+	for i := 0; i < n; i++ {
+		j := (i + 1) % n
+		if len(ring[i]) < 2 || len(ring[j]) < 2 {
+			continue
+		}
+		x0, y0 := ring[i][0], ring[i][1]
+		x1, y1 := ring[j][0], ring[j][1]
+		cross := x0*y1 - x1*y0
+		sumA += cross
+		sumX += (x0 + x1) * cross
+		sumY += (y0 + y1) * cross
+	}
+	if math.Abs(sumA) < 1e-18 {
+		return 0, 0, 0
+	}
+	area = sumA * 0.5
+	cx = sumX / (3.0 * sumA)
+	cy = sumY / (3.0 * sumA)
+	return cx, cy, area
+}
+
+func polygonCentroid(rings [][][]float64) (cx, cy, netArea float64, ok bool) {
+	if len(rings) == 0 {
+		return 0, 0, 0, false
+	}
+	ox, oy, oArea := ringShoelaceCentroid(rings[0])
+	absOuter := math.Abs(oArea)
+	if absOuter < 1e-18 {
+		return 0, 0, 0, false
+	}
+	totalArea := absOuter
+	wx := ox * absOuter
+	wy := oy * absOuter
+	for _, hole := range rings[1:] {
+		hx, hy, hArea := ringShoelaceCentroid(hole)
+		absHole := math.Abs(hArea)
+		if absHole > 0 && absHole < totalArea {
+			totalArea -= absHole
+			wx -= hx * absHole
+			wy -= hy * absHole
+		}
+	}
+	if totalArea <= 1e-18 {
+		return ox, oy, absOuter, true
+	}
+	return wx / totalArea, wy / totalArea, totalArea, true
+}
+
+func lineStringCentroid(coords [][]float64) (cx, cy, totalLen float64, ok bool) {
+	if len(coords) < 2 {
+		return 0, 0, 0, false
+	}
+	var wx, wy, length float64
+	for i := 0; i+1 < len(coords); i++ {
+		if len(coords[i]) < 2 || len(coords[i+1]) < 2 {
+			continue
+		}
+		dx := coords[i+1][0] - coords[i][0]
+		dy := coords[i+1][1] - coords[i][1]
+		segLen := math.Hypot(dx, dy)
+		if segLen <= 0 {
+			continue
+		}
+		mx := (coords[i][0] + coords[i+1][0]) * 0.5
+		my := (coords[i][1] + coords[i+1][1]) * 0.5
+		wx += mx * segLen
+		wy += my * segLen
+		length += segLen
+	}
+	if length <= 1e-18 {
+		return 0, 0, 0, false
+	}
+	return wx / length, wy / length, length, true
+}
+
 func geometryCentroid(g models.GeoJSONGeometry) []float64 {
+	switch g.Type {
+	case "Point":
+		var pt []float64
+		if json.Unmarshal(g.Coordinates, &pt) == nil && len(pt) >= 2 {
+			return []float64{pt[0], pt[1]}
+		}
+	case "Polygon":
+		var rings [][][]float64
+		if json.Unmarshal(g.Coordinates, &rings) == nil {
+			if cx, cy, _, ok := polygonCentroid(rings); ok {
+				return []float64{cx, cy}
+			}
+		}
+	case "MultiPolygon":
+		var polys [][][][]float64
+		if json.Unmarshal(g.Coordinates, &polys) == nil {
+			var wx, wy, totalArea float64
+			for _, poly := range polys {
+				if cx, cy, a, ok := polygonCentroid(poly); ok {
+					wx += cx * a
+					wy += cy * a
+					totalArea += a
+				}
+			}
+			if totalArea > 1e-18 {
+				return []float64{wx / totalArea, wy / totalArea}
+			}
+		}
+	case "LineString":
+		var line [][]float64
+		if json.Unmarshal(g.Coordinates, &line) == nil {
+			if cx, cy, _, ok := lineStringCentroid(line); ok {
+				return []float64{cx, cy}
+			}
+		}
+	case "MultiLineString":
+		var lines [][][]float64
+		if json.Unmarshal(g.Coordinates, &lines) == nil {
+			var wx, wy, totalLen float64
+			for _, line := range lines {
+				if cx, cy, l, ok := lineStringCentroid(line); ok {
+					wx += cx * l
+					wy += cy * l
+					totalLen += l
+				}
+			}
+			if totalLen > 1e-18 {
+				return []float64{wx / totalLen, wy / totalLen}
+			}
+		}
+	}
+
 	verts, _ := extractVerticesAndSegments(g)
 	if len(verts) == 0 {
 		return []float64{0, 0}
@@ -1284,8 +1427,9 @@ func GenerateCentroidFeatures(features []*models.VectorFeature) []OverlayFeature
 	return out
 }
 
-// CalculateGeometryMetrics enriches each feature with area, length, and centroid X/Y attributes.
+// CalculateGeometryMetrics enriches each feature with area, length, metric area/length, and centroid X/Y attributes.
 func CalculateGeometryMetrics(features []*models.VectorFeature, crs string) []OverlayFeatureItem {
+	isGeographic := crs == "" || strings.EqualFold(strings.TrimSpace(crs), "EPSG:4326") || strings.EqualFold(strings.TrimSpace(crs), "WGS84")
 	var out []OverlayFeatureItem
 	for _, f := range features {
 		valRes, _ := ValidateGeoJSONGeometry(f.Geometry, crs)
@@ -1297,6 +1441,24 @@ func CalculateGeometryMetrics(features []*models.VectorFeature, crs string) []Ov
 		if valRes != nil {
 			props["geom_area"] = valRes.Area
 			props["geom_length"] = valRes.Length
+			var areaSqM, lengthM float64
+			if isGeographic {
+				cosLat := math.Cos(c[1] * math.Pi / 180.0)
+				if cosLat < 0.01 {
+					cosLat = 0.01
+				}
+				const metersPerDegLat = 111319.9
+				metersPerDegLng := metersPerDegLat * cosLat
+				areaSqM = valRes.Area * metersPerDegLat * metersPerDegLng
+				lengthM = valRes.Length * (metersPerDegLat + metersPerDegLng) * 0.5
+			} else {
+				areaSqM = valRes.Area
+				lengthM = valRes.Length
+			}
+			props["area_sq_m"] = areaSqM
+			props["area_sq_km"] = areaSqM / 1_000_000.0
+			props["length_m"] = lengthM
+			props["length_km"] = lengthM / 1000.0
 		}
 		props["centroid_x"] = c[0]
 		props["centroid_y"] = c[1]

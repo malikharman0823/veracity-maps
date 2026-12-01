@@ -18,6 +18,7 @@ const (
 	RecordTypeRaster       = "raster"
 	RecordTypeControlPoint = "control_point"
 	RecordTypeUserIcon     = "user_icon"
+	RecordTypeAnalysis     = "analysis"
 )
 
 // WorkspaceDataset tracks an uploaded source file associated with a workspace without duplicating it.
@@ -78,6 +79,7 @@ type WorkspaceRecord struct {
 	Visibility       bool                   `json:"visibility"`
 	SourceReference  string                 `json:"source_reference,omitempty"`
 	Status           string                 `json:"status"`
+	ResultSummary    string                 `json:"result_summary,omitempty"`
 	Attributes       map[string]interface{} `json:"attributes,omitempty"`
 	// Specialized metadata for Rasters, Control Points, and User Icons
 	Width         int       `json:"width,omitempty"`
@@ -133,6 +135,7 @@ type WorkspaceRecordCounts struct {
 	Rasters       int `json:"rasters"`
 	ControlPoints int `json:"control_points"`
 	UserIcons     int `json:"user_icons"`
+	Analysis      int `json:"analysis"`
 }
 
 // Request models (Section 8 of specification)

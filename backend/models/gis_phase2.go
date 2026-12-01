@@ -553,40 +553,86 @@ func (r *RasterMosaicRequest) Validate() error {
 }
 
 type RasterContoursRequest struct {
-	MapID           string  `json:"map_id"`
-	RasterDatasetID string  `json:"raster_dataset_id"`
-	Interval        float64 `json:"interval"`
-	Band            int     `json:"band"`
-	OutputName      string  `json:"output_name"`
-	Sync            bool    `json:"sync,omitempty"`
+	MapID                 string   `json:"map_id"`
+	RasterDatasetID       string   `json:"raster_dataset_id"`
+	LayerID               string   `json:"layer_id,omitempty"`
+	Mode                  string   `json:"mode,omitempty"`
+	ElevationDatasetID    string   `json:"elevation_dataset_id,omitempty"`
+	InputDatasetIDs       []string `json:"input_dataset_ids,omitempty"`
+	ReferenceMinElevation *float64 `json:"reference_min_elevation,omitempty"`
+	ReferenceMaxElevation *float64 `json:"reference_max_elevation,omitempty"`
+	Engine                string   `json:"engine,omitempty"`
+	Interval              float64  `json:"interval"`
+	BaseContour           float64  `json:"base_contour,omitempty"`
+	MinElevation          *float64 `json:"min_elevation,omitempty"`
+	MaxElevation          *float64 `json:"max_elevation,omitempty"`
+	IndexInterval         float64  `json:"index_interval,omitempty"`
+	Smooth                bool     `json:"smooth,omitempty"`
+	OutputFormat          string   `json:"output_format,omitempty"`
+	ElevationField        string   `json:"elevation_field,omitempty"`
+	Band                  int      `json:"band"`
+	OutputName            string   `json:"output_name"`
+	StrictDEM             bool     `json:"strict_dem,omitempty"`
+	Sync                  bool     `json:"sync,omitempty"`
 }
 
 func (r *RasterContoursRequest) Validate() error {
-	if strings.TrimSpace(r.RasterDatasetID) == "" {
-		return NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id is required", "raster_dataset_id")
+	if strings.TrimSpace(r.RasterDatasetID) == "" && strings.TrimSpace(r.LayerID) == "" {
+		return NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id or layer_id is required", "raster_dataset_id")
 	}
 	if r.Interval <= 0 {
-		r.Interval = 25.0
+		r.Interval = 5.0
 	}
 	if r.Band <= 0 {
 		r.Band = 1
+	}
+	if strings.TrimSpace(r.Engine) == "" {
+		r.Engine = "gdal"
+	}
+	if strings.TrimSpace(r.OutputFormat) == "" {
+		r.OutputFormat = "gpkg"
+	}
+	if strings.TrimSpace(r.ElevationField) == "" {
+		r.ElevationField = "elevation"
 	}
 	return nil
 }
 
 type RasterHillshadeRequest struct {
-	MapID           string  `json:"map_id"`
-	RasterDatasetID string  `json:"raster_dataset_id"`
-	Azimuth         float64 `json:"azimuth"`
-	Altitude        float64 `json:"altitude"`
-	ZFactor         float64 `json:"z_factor"`
-	OutputName      string  `json:"output_name"`
-	Sync            bool    `json:"sync,omitempty"`
+	MapID                 string   `json:"map_id"`
+	RasterDatasetID       string   `json:"raster_dataset_id"`
+	LayerID               string   `json:"layer_id,omitempty"`
+	Mode                  string   `json:"mode,omitempty"`
+	ElevationDatasetID    string   `json:"elevation_dataset_id,omitempty"`
+	InputDatasetIDs       []string `json:"input_dataset_ids,omitempty"`
+	ReferenceMinElevation *float64 `json:"reference_min_elevation,omitempty"`
+	ReferenceMaxElevation *float64 `json:"reference_max_elevation,omitempty"`
+	Engine                string   `json:"engine,omitempty"`
+	Algorithm             string   `json:"algorithm,omitempty"`
+	Azimuth               float64  `json:"azimuth"`
+	Altitude              float64  `json:"altitude"`
+	ZFactor               float64  `json:"z_factor"`
+	Scale                 float64  `json:"scale,omitempty"`
+	Multidirectional      bool     `json:"multidirectional,omitempty"`
+	ComputeEdges          *bool    `json:"compute_edges,omitempty"`
+	OutputResolution      float64  `json:"output_resolution,omitempty"`
+	Brightness            float64  `json:"brightness,omitempty"`
+	Contrast              float64  `json:"contrast,omitempty"`
+	TransparentNoData     *bool    `json:"transparent_nodata,omitempty"`
+	OutputName            string   `json:"output_name"`
+	StrictDEM             bool     `json:"strict_dem,omitempty"`
+	Sync                  bool     `json:"sync,omitempty"`
 }
 
 func (r *RasterHillshadeRequest) Validate() error {
-	if strings.TrimSpace(r.RasterDatasetID) == "" {
-		return NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id is required", "raster_dataset_id")
+	if strings.TrimSpace(r.RasterDatasetID) == "" && strings.TrimSpace(r.LayerID) == "" {
+		return NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id or layer_id is required", "raster_dataset_id")
+	}
+	if strings.TrimSpace(r.Engine) == "" {
+		r.Engine = "gdal"
+	}
+	if strings.TrimSpace(r.Algorithm) == "" {
+		r.Algorithm = "horn"
 	}
 	if r.Azimuth <= 0 || r.Azimuth > 360 {
 		r.Azimuth = 315.0
@@ -596,6 +642,12 @@ func (r *RasterHillshadeRequest) Validate() error {
 	}
 	if r.ZFactor <= 0 {
 		r.ZFactor = 1.0
+	}
+	if r.Scale <= 0 {
+		r.Scale = 1.0
+	}
+	if r.Contrast <= 0 {
+		r.Contrast = 1.0
 	}
 	return nil
 }

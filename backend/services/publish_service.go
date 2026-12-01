@@ -1046,11 +1046,12 @@ func (s *PublishService) BuildMapLibreStyle(pm *models.PublishedMap, baseURL, to
 		// Reverse LayerStack (top-to-bottom -> bottom-to-top for MapLibre)
 		for i := len(pm.LayerStack) - 1; i >= 0; i-- {
 			item := pm.LayerStack[i]
-			if item.Kind == "raster" {
+			switch item.Kind {
+			case "raster":
 				if lyr, ok := rasterByID[item.ID]; ok {
 					layers = append(layers, lyr)
 				}
-			} else if item.Kind == "vector" {
+			case "vector":
 				if fl, ok := fillByID[item.ID]; ok {
 					layers = append(layers, fl)
 				}

@@ -145,9 +145,7 @@ func TestUserOwnedSchemaIsAdditive(t *testing.T) {
 		{"Projects", "owner_user_id"}, {"Projects", "org_id"}, {"Projects", "owner_type"},
 		{"ProjectMembers", "permissions"}, {"ProjectMembers", "joined_at"},
 		{"AuthTokens", "id"}, {"AuthTokens", "token_hash"}, {"AuthTokens", "revoked_at"},
-		{"ProjectInvitations", "invitee_key"}, {"ProjectInvitations", "token_hash"}, {"ProjectInvitations", "delivery_status"},
-		{"Maps", "map_configuration"}, {"Uploads", "storage_path"}, {"Activities", "description"},
-		{"WorkspaceDrafts", "expires_at"}, {"UserVerificationTokens", "token_hash"},
+		{"Maps", "map_configuration"}, {"UserVerificationTokens", "token_hash"},
 	} {
 		var count int
 		if err := database.QueryRow("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID(@p1) AND name = @p2", column.table, column.name).Scan(&count); err != nil {
@@ -157,13 +155,20 @@ func TestUserOwnedSchemaIsAdditive(t *testing.T) {
 			t.Errorf("missing %s.%s", column.table, column.name)
 		}
 	}
-	for _, table := range []string{"Organizations", "OrganizationMembers", "OrganizationInvitations", "OrganizationActivities"} {
+	for _, table := range []string{
+		"Organizations", "OrganizationMembers", "OrganizationInvitations", "OrganizationActivities",
+		"Activity_Logs", "Datasets", "MapAssets", "MapConfigurations", "MapDrafts", "MapProjects",
+		"MapRevisions", "MapspaceMembers", "Mapspaces", "ProjectInvitations", "topology_rules",
+		"Unified_Layers", "Uploads", "User_Application_Settings", "Workspace_Assets",
+		"Workspace_Invitations", "Workspace_Members", "workspace_records", "Workspace_Sessions",
+		"WorkspaceDrafts", "Workspaces", "Activities",
+	} {
 		var count int
 		if err := database.QueryRow("SELECT COUNT(*) FROM sys.tables WHERE name = @p1", table).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
-		if count != 1 {
-			t.Errorf("compatibility table %s removed", table)
+		if count != 0 {
+			t.Errorf("unused/retired table %s still exists", table)
 		}
 	}
 }

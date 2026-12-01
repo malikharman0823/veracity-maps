@@ -42,6 +42,7 @@ type WorkspaceRegistryService struct {
 	gisService  *GISService
 	sessionRepo *repository.SessionRepository
 	mapRepo     repository.MapRepo
+	procRepo    repository.ProcessingRepo
 }
 
 func NewWorkspaceRegistryService(
@@ -63,6 +64,10 @@ func NewWorkspaceRegistryService(
 
 func (s *WorkspaceRegistryService) SetMapRepo(mapRepo repository.MapRepo) {
 	s.mapRepo = mapRepo
+}
+
+func (s *WorkspaceRegistryService) SetProcessingRepo(procRepo repository.ProcessingRepo) {
+	s.procRepo = procRepo
 }
 
 func (s *WorkspaceRegistryService) SetGISService(gisService *GISService) {
@@ -937,6 +942,33 @@ func (s *WorkspaceRegistryService) UpdateWorkspaceLayer(ctx context.Context, use
 	}
 	wl, err := s.repo.GetWorkspaceLayer(ctx, workspaceID, layerID)
 	if err != nil {
+		// Also support direct GIS MapLayer updates (e.g. created/processed layers without a workspace_layers row)
+		if s.gisService != nil {
+			gl, gErr := s.gisService.GetLayer(ctx, layerID, userID)
+			if gErr == nil && gl != nil && gl.MapID == workspaceID {
+				updReq := models.UpdateLayerRequest{
+					LayerName: req.DisplayName,
+					IsVisible: req.Visibility,
+					Opacity:   req.Opacity,
+				}
+				updatedGL, uErr := s.gisService.UpdateLayer(ctx, layerID, userID, updReq)
+				if uErr != nil {
+					return nil, uErr
+				}
+				return &models.WorkspaceLayer{
+					ID:              updatedGL.LayerID,
+					GISLayerID:      updatedGL.LayerID,
+					WorkspaceID:     workspaceID,
+					SourceDatasetID: updatedGL.DatasetID,
+					DisplayName:     updatedGL.LayerName,
+					GeometryType:    updatedGL.GeometryType,
+					SourceCRS:       updatedGL.CRS,
+					Extent:          updatedGL.Bounds,
+					Visibility:      updatedGL.IsVisible,
+					Opacity:         updatedGL.Opacity,
+				}, nil
+			}
+		}
 		return nil, err
 	}
 	if req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "" {
@@ -1175,8 +1207,18 @@ func (s *WorkspaceRegistryService) GetLayerFeature(ctx context.Context, userID, 
 // 4. CENTRALIZED WORKSPACE RECORDS (All, Vectors, Rasters, Control Points, Icons)
 // ============================================================================
 
-func (s *WorkspaceRegistryService) collectWorkspaceDatasetIDs(ctx context.Context, workspaceID string) map[string]bool {
+type mapMemberSnapshot struct {
+	DatasetID  string
+	Name       string
+	Visible    bool
+	CRS        string
+	Bounds     []float64
+	GeorefDone bool
+}
+
+func (s *WorkspaceRegistryService) collectWorkspaceDatasetIDsAndMembers(ctx context.Context, userID, workspaceID string) (map[string]bool, map[string]mapMemberSnapshot) {
 	dsIDs := make(map[string]bool)
+	membersByDS := make(map[string]mapMemberSnapshot)
 	if workspaceID != "" {
 		dsIDs[workspaceID] = true
 	}
@@ -1203,31 +1245,95 @@ func (s *WorkspaceRegistryService) collectWorkspaceDatasetIDs(ctx context.Contex
 			}
 		}
 	}
-	// Also include members from active session workspace project if workspaceID is a dataset/project ID
-	if s.sessionRepo != nil {
-		for _, ds := range s.sessionRepo.ListAllDatasets() {
-			if ds == nil {
-				continue
-			}
-			if ds.ID == workspaceID {
-				dsIDs[ds.ID] = true
-				if proj, err := s.sessionRepo.GetMapProject(ds.SessionID, ds.ID); err == nil && proj != nil && proj.Configuration != nil {
-					if rawMembers, ok := proj.Configuration["members"].([]interface{}); ok {
-						for _, m := range rawMembers {
-							if mMap, ok := m.(map[string]interface{}); ok {
-								if mid, ok := mMap["dataset_id"].(string); ok && mid != "" {
-									dsIDs[mid] = true
-								}
-							} else if mid, ok := m.(string); ok && mid != "" {
-								dsIDs[mid] = true
+
+	// Include datasets referenced inside saved map configuration revisions (members + primary_dataset_id)
+	if s.mapRepo != nil && strings.HasPrefix(workspaceID, "map_") {
+		if m, err := s.mapRepo.GetMap(ctx, workspaceID, userID); err == nil && m != nil && m.CurrentRevisionID != "" {
+			if rev, rErr := s.mapRepo.GetMapRevision(ctx, workspaceID, m.CurrentRevisionID, userID); rErr == nil && rev != nil && rev.ConfigurationJSON != "" {
+				var doc map[string]interface{}
+				if json.Unmarshal([]byte(rev.ConfigurationJSON), &doc) == nil {
+					if prim, ok := doc["primary_dataset_id"].(string); ok && prim != "" {
+						dsIDs[prim] = true
+					}
+					var rawMembers []interface{}
+					if cfg, ok := doc["configuration"].(map[string]interface{}); ok {
+						if prim, ok := cfg["primary_dataset_id"].(string); ok && prim != "" {
+							dsIDs[prim] = true
+						}
+						if rm, ok := cfg["members"].([]interface{}); ok {
+							rawMembers = rm
+						}
+					}
+					if len(rawMembers) == 0 {
+						if rm, ok := doc["members"].([]interface{}); ok {
+							rawMembers = rm
+						}
+					}
+					for _, rawM := range rawMembers {
+						switch mv := rawM.(type) {
+						case string:
+							if mv != "" {
+								dsIDs[mv] = true
 							}
+						case map[string]interface{}:
+							mid, _ := mv["dataset_id"].(string)
+							if mid == "" {
+								continue
+							}
+							dsIDs[mid] = true
+							snap := mapMemberSnapshot{
+								DatasetID: mid,
+								Visible:   true,
+							}
+							if name, ok := mv["name"].(string); ok && name != "" {
+								snap.Name = name
+							}
+							if vis, ok := mv["visible"].(bool); ok {
+								snap.Visible = vis
+							}
+							if crs, ok := mv["crs"].(string); ok && crs != "" {
+								snap.CRS = crs
+							}
+							if b, ok := parseBoundsInterface(mv["bounds"]); ok {
+								snap.Bounds = b
+								snap.GeorefDone = true
+							}
+							if ml, ok := mv["map_layer"].(map[string]interface{}); ok {
+								snap.GeorefDone = true
+								if len(snap.Bounds) != 4 {
+									if b, ok := parseBoundsInterface(ml["bounds"]); ok {
+										snap.Bounds = b
+									}
+								}
+							}
+							membersByDS[mid] = snap
 						}
 					}
 				}
 			}
 		}
 	}
-	return dsIDs
+
+	// Also include members from active session workspace project if workspaceID is a dataset/project ID
+	if s.sessionRepo != nil {
+		if ds, _, err := s.sessionRepo.FindDataset(workspaceID); err == nil && ds != nil {
+			dsIDs[ds.ID] = true
+			if proj, err := s.sessionRepo.GetMapProject(ds.SessionID, ds.ID); err == nil && proj != nil && proj.Configuration != nil {
+				if rawMembers, ok := proj.Configuration["members"].([]interface{}); ok {
+					for _, m := range rawMembers {
+						if mMap, ok := m.(map[string]interface{}); ok {
+							if mid, ok := mMap["dataset_id"].(string); ok && mid != "" {
+								dsIDs[mid] = true
+							}
+						} else if mid, ok := m.(string); ok && mid != "" {
+							dsIDs[mid] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return dsIDs, membersByDS
 }
 
 func pickFeatureDisplayName(f *models.VectorFeature, fallback string) string {
@@ -1251,7 +1357,7 @@ func pickFeatureDisplayName(f *models.VectorFeature, fallback string) string {
 	return fallback
 }
 
-func (s *WorkspaceRegistryService) aggregateAllWorkspaceRecords(ctx context.Context, workspaceID string) []*models.WorkspaceRecord {
+func (s *WorkspaceRegistryService) aggregateAllWorkspaceRecords(ctx context.Context, userID, workspaceID string) []*models.WorkspaceRecord {
 	records := make([]*models.WorkspaceRecord, 0)
 	wsLayers, _ := s.repo.ListWorkspaceLayers(ctx, workspaceID)
 	wlByGISID := make(map[string]*models.WorkspaceLayer)
@@ -1261,11 +1367,72 @@ func (s *WorkspaceRegistryService) aggregateAllWorkspaceRecords(ctx context.Cont
 		}
 	}
 
-	// A. Vector feature records across all active vector layers in this workspace
+	seenRasterDS := make(map[string]bool)
+	gisLayersByID := make(map[string]*models.MapLayer)
+	rasterLayerIDByDS := make(map[string]string)
+	rasterLayerNameByDS := make(map[string]string)
+
+	// A. Vector & Raster GIS Layer records across all active layers in this workspace
 	if s.gisService != nil && s.gisService.GetGISRepo() != nil {
 		gisLayers, _ := s.gisService.GetGISRepo().GetLayers(ctx, workspaceID)
 		for _, gl := range gisLayers {
-			if gl.LayerType != "vector" {
+			gisLayersByID[gl.LayerID] = gl
+			if strings.EqualFold(gl.LayerType, "raster") {
+				s.gisService.enrichRasterLayerFromSession(gl)
+				if gl.DatasetID != "" {
+					seenRasterDS[gl.DatasetID] = true
+					rasterLayerIDByDS[gl.DatasetID] = gl.LayerID
+					rasterLayerNameByDS[gl.DatasetID] = gl.LayerName
+				}
+				var w, h int
+				var resStr, srcPath, status string
+				bounds := gl.Bounds
+				crs := firstNonEmptyStr(gl.CRS, "EPSG:4326")
+				if len(bounds) == 4 {
+					status = "georeferenced"
+				} else {
+					status = "unreferenced"
+				}
+				if s.sessionRepo != nil && gl.DatasetID != "" {
+					if ds, _, fErr := s.sessionRepo.FindDataset(gl.DatasetID); fErr == nil && ds != nil {
+						var rx, ry *float64
+						w, h, _, rx, ry = extractRasterDims(ds)
+						if rx != nil && ry != nil {
+							resStr = fmt.Sprintf("%.4g × %.4g", *rx, *ry)
+						}
+						srcPath = ds.StoragePath
+						if dsCRS := extractCRSFromDataset(ds); dsCRS != "" {
+							crs = dsCRS
+						}
+						if liveSt := rasterStatusString(ds); liveSt == "georeferenced" {
+							status = liveSt
+						}
+					}
+				}
+				records = append(records, &models.WorkspaceRecord{
+					ID:               "rst:" + gl.LayerID,
+					WorkspaceID:      workspaceID,
+					WorkspaceLayerID: gl.LayerID,
+					LayerName:        gl.LayerName,
+					RecordType:       models.RecordTypeRaster,
+					DatasetID:        gl.DatasetID,
+					DisplayName:      gl.LayerName,
+					GeometryType:     "Raster",
+					Bounds:           bounds,
+					CRS:              crs,
+					Visibility:       gl.IsVisible,
+					SourceReference:  srcPath,
+					Status:           status,
+					ResultSummary:    formatRasterRecordSummary(w, h, resStr, status),
+					Width:            w,
+					Height:           h,
+					Resolution:       resStr,
+					CreatedAt:        gl.CreatedAt,
+					UpdatedAt:        gl.UpdatedAt,
+				})
+				continue
+			}
+			if gl.LayerType != "" && !strings.EqualFold(gl.LayerType, "vector") {
 				continue
 			}
 			wl := wlByGISID[gl.LayerID]
@@ -1312,6 +1479,7 @@ func (s *WorkspaceRegistryService) aggregateAllWorkspaceRecords(ctx context.Cont
 					Visibility:       gl.IsVisible,
 					SourceReference:  gl.LayerName,
 					Status:           "active",
+					ResultSummary:    formatFeatureNumericSummary(attrs),
 					Attributes:       attrs,
 					CreatedAt:        f.CreatedAt,
 					UpdatedAt:        f.UpdatedAt,
@@ -1320,11 +1488,21 @@ func (s *WorkspaceRegistryService) aggregateAllWorkspaceRecords(ctx context.Cont
 		}
 	}
 
-	// B. Raster records (from workspace_rasters + active session raster datasets linked to this workspace)
-	seenRasterDS := make(map[string]bool)
+	// B. Raster records (from workspace_rasters + map configuration members + active/disk session datasets)
 	wsRasters, _ := s.repo.ListWorkspaceRasters(ctx, workspaceID)
 	for _, rst := range wsRasters {
-		seenRasterDS[rst.DatasetID] = true
+		if rst.DatasetID != "" && seenRasterDS[rst.DatasetID] {
+			continue
+		}
+		if rst.DatasetID != "" {
+			seenRasterDS[rst.DatasetID] = true
+			if rasterLayerIDByDS[rst.DatasetID] == "" {
+				rasterLayerIDByDS[rst.DatasetID] = rst.WorkspaceLayerID
+			}
+			if rasterLayerNameByDS[rst.DatasetID] == "" {
+				rasterLayerNameByDS[rst.DatasetID] = firstNonEmptyStr(rst.LayerName, rst.DisplayName)
+			}
+		}
 		bounds := rst.Bounds
 		crs := rst.SourceCRS
 		status := rst.Status
@@ -1366,6 +1544,7 @@ func (s *WorkspaceRegistryService) aggregateAllWorkspaceRecords(ctx context.Cont
 			Visibility:       rst.Visibility,
 			SourceReference:  rst.RasterPath,
 			Status:           status,
+			ResultSummary:    formatRasterRecordSummary(rst.Width, rst.Height, resStr, status),
 			Width:            rst.Width,
 			Height:           rst.Height,
 			Resolution:       resStr,
@@ -1374,123 +1553,502 @@ func (s *WorkspaceRegistryService) aggregateAllWorkspaceRecords(ctx context.Cont
 		})
 	}
 
-	dsIDs := s.collectWorkspaceDatasetIDs(ctx, workspaceID)
+	dsIDs, mapMembersByDS := s.collectWorkspaceDatasetIDsAndMembers(ctx, userID, workspaceID)
+	// Hydrate all referenced datasets (including saved map members & datasets on disk)
+	resolvedDatasets := make(map[string]*models.Dataset)
 	if s.sessionRepo != nil {
+		for dsID := range dsIDs {
+			if ds, _, err := s.sessionRepo.FindDataset(dsID); err == nil && ds != nil {
+				resolvedDatasets[ds.ID] = ds
+			}
+		}
 		for _, ds := range s.sessionRepo.ListAllDatasets() {
-			if ds == nil || !dsIDs[ds.ID] {
-				continue
-			}
-			ext := strings.ToLower(filepath.Ext(ds.Filename))
-			if isRasterExt(ext) && !seenRasterDS[ds.ID] {
-				seenRasterDS[ds.ID] = true
-				w, h, _, rx, ry := extractRasterDims(ds)
-				var bounds []float64
-				if ds.MapLayer != nil {
-					if b, ok := parseBoundsInterface(ds.MapLayer["bounds"]); ok {
-						bounds = b
-					}
-				}
-				if len(bounds) != 4 && ds.ExtractedMetadata != nil {
-					if b, ok := parseBoundsInterface(ds.ExtractedMetadata["bounds"]); ok {
-						bounds = b
-					}
-				}
-				resStr := ""
-				if rx != nil && ry != nil {
-					resStr = fmt.Sprintf("%.4g × %.4g", *rx, *ry)
-				}
-				records = append(records, &models.WorkspaceRecord{
-					ID:              "rst:" + ds.ID,
-					WorkspaceID:     workspaceID,
-					LayerName:       ds.Filename,
-					RecordType:      models.RecordTypeRaster,
-					DatasetID:       ds.ID,
-					DisplayName:     ds.Filename,
-					GeometryType:    "Raster",
-					Bounds:          bounds,
-					CRS:             extractCRSFromDataset(ds),
-					Visibility:      true,
-					SourceReference: ds.StoragePath,
-					Status:          rasterStatusString(ds),
-					Width:           w,
-					Height:          h,
-					Resolution:      resStr,
-					CreatedAt:       ds.CreatedAt,
-					UpdatedAt:       ds.UpdatedAt,
-				})
-			}
-
-			// C. Control Points for datasets belonging to this workspace
-			if cps, err := s.sessionRepo.ListControlPoints(ds.SessionID, ds.ID); err == nil {
-				for idx, cp := range cps {
-					imgX, imgY := cp.ImageX, cp.ImageY
-					geoX, geoY := cp.Longitude, cp.Latitude
-					pStatus := "paired"
-					if geoX == 0 && geoY == 0 {
-						pStatus = "unpaired"
-					}
-					label := fmt.Sprintf("Control Point #%d", idx+1)
-					records = append(records, &models.WorkspaceRecord{
-						ID:              "cp:" + cp.ID,
-						WorkspaceID:     workspaceID,
-						LayerName:       ds.Filename,
-						RecordType:      models.RecordTypeControlPoint,
-						SourceFeatureID: cp.ID,
-						DatasetID:       ds.ID,
-						DisplayName:     label,
-						GeometryType:    "Point",
-						Coordinates:     []float64{geoX, geoY},
-						CRS:             "EPSG:4326",
-						Visibility:      true,
-						SourceReference: ds.Filename,
-						Status:          pStatus,
-						ImageX:          &imgX,
-						ImageY:          &imgY,
-						GeographicX:     &geoX,
-						GeographicY:     &geoY,
-						PairingStatus:   pStatus,
-						CreatedAt:       cp.CreatedAt,
-						UpdatedAt:       cp.CreatedAt,
-					})
-				}
-			}
-
-			// D. User-created Icon Points for datasets belonging to this workspace
-			if icons, err := s.sessionRepo.ListIconPoints(ds.SessionID, ds.ID, ""); err == nil {
-				for _, ic := range icons {
-					gx, gy := ic.Longitude, ic.Latitude
-					records = append(records, &models.WorkspaceRecord{
-						ID:              "icon:" + ic.ID,
-						WorkspaceID:     workspaceID,
-						LayerName:       ds.Filename,
-						RecordType:      models.RecordTypeUserIcon,
-						SourceFeatureID: ic.ID,
-						DatasetID:       ds.ID,
-						DisplayName:     firstNonEmptyStr(ic.Name, ic.IconID, "Marker"),
-						GeometryType:    "Point",
-						Coordinates:     []float64{gx, gy},
-						CRS:             "EPSG:4326",
-						Visibility:      true,
-						SourceReference: ds.Filename,
-						Status:          "active",
-						IconType:        ic.IconID,
-						GeographicX:     &gx,
-						GeographicY:     &gy,
-						Attributes: map[string]interface{}{
-							"description": ic.Description,
-							"icon_id":     ic.IconID,
-							"scope":       ic.Scope,
-							"floor_level": ic.FloorLevel,
-						},
-						CreatedAt: ic.CreatedAt,
-						UpdatedAt: ic.UpdatedAt,
-					})
+			if ds != nil && dsIDs[ds.ID] {
+				if _, exists := resolvedDatasets[ds.ID]; !exists {
+					resolvedDatasets[ds.ID] = ds
 				}
 			}
 		}
 	}
 
+	// Emit raster records for map members that do not yet have a GIS/workspace_rasters row
+	for dsID, snap := range mapMembersByDS {
+		if seenRasterDS[dsID] {
+			continue
+		}
+		ds := resolvedDatasets[dsID]
+		if ds != nil {
+			ext := strings.ToLower(filepath.Ext(ds.Filename))
+			if !isRasterExt(ext) {
+				continue
+			}
+		}
+		seenRasterDS[dsID] = true
+		layerName := firstNonEmptyStr(snap.Name, dsID)
+		if ds != nil {
+			layerName = firstNonEmptyStr(snap.Name, ds.Filename, dsID)
+		}
+		rasterLayerIDByDS[dsID] = dsID
+		rasterLayerNameByDS[dsID] = layerName
+		var w, h int
+		var resStr, srcPath string
+		bounds := snap.Bounds
+		crs := firstNonEmptyStr(snap.CRS, "EPSG:4326")
+		status := "unreferenced"
+		if snap.GeorefDone || len(bounds) == 4 {
+			status = "georeferenced"
+		}
+		if ds != nil {
+			var rx, ry *float64
+			w, h, _, rx, ry = extractRasterDims(ds)
+			if rx != nil && ry != nil {
+				resStr = fmt.Sprintf("%.4g × %.4g", *rx, *ry)
+			}
+			srcPath = ds.StoragePath
+			if len(bounds) != 4 && ds.MapLayer != nil {
+				if b, ok := parseBoundsInterface(ds.MapLayer["bounds"]); ok {
+					bounds = b
+				}
+			}
+			if len(bounds) != 4 && ds.ExtractedMetadata != nil {
+				if b, ok := parseBoundsInterface(ds.ExtractedMetadata["bounds"]); ok {
+					bounds = b
+				}
+			}
+			if liveCRS := extractCRSFromDataset(ds); liveCRS != "" {
+				crs = liveCRS
+			}
+			if liveSt := rasterStatusString(ds); liveSt == "georeferenced" {
+				status = liveSt
+			}
+		}
+		records = append(records, &models.WorkspaceRecord{
+			ID:               "rst:" + dsID,
+			WorkspaceID:      workspaceID,
+			WorkspaceLayerID: dsID,
+			LayerName:        layerName,
+			RecordType:       models.RecordTypeRaster,
+			DatasetID:        dsID,
+			DisplayName:      layerName,
+			GeometryType:     "Raster",
+			Bounds:           bounds,
+			CRS:              crs,
+			Visibility:       snap.Visible,
+			SourceReference:  srcPath,
+			Status:           status,
+			ResultSummary:    formatRasterRecordSummary(w, h, resStr, status),
+			Width:            w,
+			Height:           h,
+			Resolution:       resStr,
+		})
+	}
+
+	for _, ds := range resolvedDatasets {
+		if ds == nil {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(ds.Filename))
+		if isRasterExt(ext) && !seenRasterDS[ds.ID] {
+			seenRasterDS[ds.ID] = true
+			w, h, _, rx, ry := extractRasterDims(ds)
+			var bounds []float64
+			if ds.MapLayer != nil {
+				if b, ok := parseBoundsInterface(ds.MapLayer["bounds"]); ok {
+					bounds = b
+				}
+			}
+			if len(bounds) != 4 && ds.ExtractedMetadata != nil {
+				if b, ok := parseBoundsInterface(ds.ExtractedMetadata["bounds"]); ok {
+					bounds = b
+				}
+			}
+			resStr := ""
+			if rx != nil && ry != nil {
+				resStr = fmt.Sprintf("%.4g × %.4g", *rx, *ry)
+			}
+			status := rasterStatusString(ds)
+			rasterLayerIDByDS[ds.ID] = ds.ID
+			rasterLayerNameByDS[ds.ID] = ds.Filename
+			records = append(records, &models.WorkspaceRecord{
+				ID:               "rst:" + ds.ID,
+				WorkspaceID:      workspaceID,
+				WorkspaceLayerID: ds.ID,
+				LayerName:        ds.Filename,
+				RecordType:       models.RecordTypeRaster,
+				DatasetID:        ds.ID,
+				DisplayName:      ds.Filename,
+				GeometryType:     "Raster",
+				Bounds:           bounds,
+				CRS:              extractCRSFromDataset(ds),
+				Visibility:       true,
+				SourceReference:  ds.StoragePath,
+				Status:           status,
+				ResultSummary:    formatRasterRecordSummary(w, h, resStr, status),
+				Width:            w,
+				Height:           h,
+				Resolution:       resStr,
+				CreatedAt:        ds.CreatedAt,
+				UpdatedAt:        ds.UpdatedAt,
+			})
+		}
+
+		parentLayerID := firstNonEmptyStr(rasterLayerIDByDS[ds.ID], ds.ID)
+		parentLayerName := firstNonEmptyStr(rasterLayerNameByDS[ds.ID], ds.Filename)
+
+		// C. Control Points for datasets belonging to this workspace
+		if cps, err := s.sessionRepo.ListControlPoints(ds.SessionID, ds.ID); err == nil {
+			for idx, cp := range cps {
+				imgX, imgY := cp.ImageX, cp.ImageY
+				geoX, geoY := cp.Longitude, cp.Latitude
+				pStatus := "paired"
+				if geoX == 0 && geoY == 0 {
+					pStatus = "unpaired"
+				}
+				label := fmt.Sprintf("Control Point #%d", idx+1)
+				records = append(records, &models.WorkspaceRecord{
+					ID:               "cp:" + cp.ID,
+					WorkspaceID:      workspaceID,
+					WorkspaceLayerID: parentLayerID,
+					LayerName:        parentLayerName,
+					RecordType:       models.RecordTypeControlPoint,
+					SourceFeatureID:  cp.ID,
+					DatasetID:        ds.ID,
+					DisplayName:      label,
+					GeometryType:     "Point",
+					Coordinates:      []float64{geoX, geoY},
+					CRS:              "EPSG:4326",
+					Visibility:       true,
+					SourceReference:  ds.Filename,
+					Status:           pStatus,
+					ResultSummary:    fmt.Sprintf("Pixel (%.1f, %.1f) → Geo (%.5f, %.5f)", imgX, imgY, geoY, geoX),
+					ImageX:           &imgX,
+					ImageY:           &imgY,
+					GeographicX:      &geoX,
+					GeographicY:      &geoY,
+					PairingStatus:    pStatus,
+					CreatedAt:        cp.CreatedAt,
+					UpdatedAt:        cp.CreatedAt,
+				})
+			}
+		}
+
+		// D. User-created Icon Points for datasets belonging to this workspace
+		if icons, err := s.sessionRepo.ListIconPoints(ds.SessionID, ds.ID, ""); err == nil {
+			for _, ic := range icons {
+				gx, gy := ic.Longitude, ic.Latitude
+				records = append(records, &models.WorkspaceRecord{
+					ID:               "icon:" + ic.ID,
+					WorkspaceID:      workspaceID,
+					WorkspaceLayerID: parentLayerID,
+					LayerName:        parentLayerName,
+					RecordType:       models.RecordTypeUserIcon,
+					SourceFeatureID:  ic.ID,
+					DatasetID:        ds.ID,
+					DisplayName:      firstNonEmptyStr(ic.Name, ic.IconID, "Marker"),
+					GeometryType:     "Point",
+					Coordinates:      []float64{gx, gy},
+					CRS:              "EPSG:4326",
+					Visibility:       true,
+					SourceReference:  ds.Filename,
+					Status:           "active",
+					IconType:         ic.IconID,
+					GeographicX:      &gx,
+					GeographicY:      &gy,
+					Attributes: map[string]interface{}{
+						"description": ic.Description,
+						"icon_id":     ic.IconID,
+						"scope":       ic.Scope,
+						"floor_level": ic.FloorLevel,
+					},
+					CreatedAt: ic.CreatedAt,
+					UpdatedAt: ic.UpdatedAt,
+				})
+			}
+		}
+	}
+
+	// E. Processing Analysis Results (numeric outputs from Calculate Area/Length, Raster Statistics, Raster Calculator, Spatial Join, Topology, Proximity, etc.)
+	if s.procRepo != nil {
+		if jobs, err := s.procRepo.ListJobs(ctx, "", workspaceID, 50); err == nil {
+			for _, job := range jobs {
+				if job == nil || job.Status != models.JobStatusCompleted {
+					continue
+				}
+				summary, attrs := formatProcessingJobNumericSummary(job)
+				if summary == "" {
+					continue
+				}
+				outLayerID, _ := job.OutputConfig["output_layer_id"].(string)
+				outDSID, _ := job.OutputConfig["output_dataset_id"].(string)
+				outName, _ := job.OutputConfig["output_layer_name"].(string)
+				if outName == "" {
+					outName, _ = job.OutputConfig["output_name"].(string)
+				}
+				var outBounds []float64
+				if gl := gisLayersByID[outLayerID]; gl != nil {
+					if outName == "" {
+						outName = gl.LayerName
+					}
+					if len(gl.Bounds) == 4 {
+						outBounds = append([]float64{}, gl.Bounds...)
+					}
+				}
+				if len(outBounds) != 4 {
+					if b, ok := parseBoundsInterface(job.OutputConfig["bounds"]); ok {
+						outBounds = b
+					}
+				}
+				if outName == "" && outDSID != "" {
+					outName = firstNonEmptyStr(rasterLayerNameByDS[outDSID], outDSID)
+				}
+				if outName == "" {
+					outName = humanAlgorithmLabel(job.AlgorithmName)
+				}
+				ts := job.CreatedAt
+				if job.CompletedAt != nil {
+					ts = *job.CompletedAt
+				}
+				records = append(records, &models.WorkspaceRecord{
+					ID:               "job:" + job.JobID,
+					WorkspaceID:      workspaceID,
+					WorkspaceLayerID: firstNonEmptyStr(outLayerID, outDSID),
+					LayerName:        outName,
+					RecordType:       models.RecordTypeAnalysis,
+					SourceFeatureID:  job.JobID,
+					DatasetID:        outDSID,
+					DisplayName:      humanAlgorithmLabel(job.AlgorithmName),
+					GeometryType:     "Numeric",
+					Bounds:           outBounds,
+					CRS:              "EPSG:4326",
+					Visibility:       true,
+					SourceReference:  job.AlgorithmName,
+					Status:           "completed",
+					ResultSummary:    summary,
+					Attributes:       attrs,
+					CreatedAt:        job.CreatedAt,
+					UpdatedAt:        ts,
+				})
+			}
+		}
+	}
+
 	return records
+}
+
+func formatRasterRecordSummary(w, h int, resStr, status string) string {
+	var parts []string
+	if w > 0 && h > 0 {
+		parts = append(parts, fmt.Sprintf("%d × %d px", w, h))
+	}
+	if resStr != "" {
+		parts = append(parts, resStr)
+	}
+	if status == "georeferenced" {
+		parts = append(parts, "Georeferenced")
+	} else if status != "" {
+		parts = append(parts, "Unreferenced")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatAreaWithGeomAndKm(sqM float64, hasSqM bool, geomArea float64, hasGeom bool) string {
+	var segs []string
+	if hasSqM && sqM > 0 {
+		km2 := sqM / 1_000_000.0
+		if km2 >= 0.01 {
+			segs = append(segs, fmt.Sprintf("%.3f km²", km2))
+		} else {
+			segs = append(segs, fmt.Sprintf("%.2f m² (%.5f km²)", sqM, km2))
+		}
+	}
+	if hasGeom && geomArea > 0 {
+		segs = append(segs, fmt.Sprintf("geom: %.5g", geomArea))
+	}
+	if len(segs) == 0 {
+		return ""
+	}
+	if len(segs) == 2 {
+		return fmt.Sprintf("%s (%s)", segs[0], segs[1])
+	}
+	return segs[0]
+}
+
+func formatLengthWithGeomAndKm(m float64, hasM bool, geomLen float64, hasGeom bool) string {
+	var segs []string
+	if hasM && m > 0 {
+		km := m / 1000.0
+		if km >= 0.01 {
+			segs = append(segs, fmt.Sprintf("%.3f km", km))
+		} else {
+			segs = append(segs, fmt.Sprintf("%.2f m (%.5f km)", m, km))
+		}
+	}
+	if hasGeom && geomLen > 0 {
+		segs = append(segs, fmt.Sprintf("geom: %.5g", geomLen))
+	}
+	if len(segs) == 0 {
+		return ""
+	}
+	if len(segs) == 2 {
+		return fmt.Sprintf("%s (%s)", segs[0], segs[1])
+	}
+	return segs[0]
+}
+
+func formatMetricLength(m float64) string {
+	km := m / 1000.0
+	if km >= 0.01 {
+		return fmt.Sprintf("%.3f km", km)
+	}
+	return fmt.Sprintf("%.2f m (%.5f km)", m, km)
+}
+
+func formatFeatureNumericSummary(attrs map[string]interface{}) string {
+	if len(attrs) == 0 {
+		return ""
+	}
+	var parts []string
+	areaSqM, hasAreaSqM := asFloat64(attrs["area_sq_m"])
+	geomArea, hasGeomArea := asFloat64(attrs["geom_area"])
+	if areaStr := formatAreaWithGeomAndKm(areaSqM, hasAreaSqM, geomArea, hasGeomArea); areaStr != "" {
+		parts = append(parts, "Area: "+areaStr)
+	}
+	lengthM, hasLengthM := asFloat64(attrs["length_m"])
+	geomLen, hasGeomLen := asFloat64(attrs["geom_length"])
+	if lenStr := formatLengthWithGeomAndKm(lengthM, hasLengthM, geomLen, hasGeomLen); lenStr != "" {
+		parts = append(parts, "Length: "+lenStr)
+	}
+	if cx, okX := asFloat64(attrs["centroid_x"]); okX {
+		if cy, okY := asFloat64(attrs["centroid_y"]); okY {
+			parts = append(parts, fmt.Sprintf("Centroid: %.5f, %.5f", cy, cx))
+		}
+	}
+	if jc, ok := asFloat64(attrs["join_count"]); ok {
+		parts = append(parts, fmt.Sprintf("Matches: %d", int(jc)))
+	}
+	if d, ok := asFloat64(attrs["distance_m"]); ok {
+		parts = append(parts, "Dist: "+formatMetricLength(d))
+	} else if d, ok := asFloat64(attrs["distance"]); ok {
+		parts = append(parts, fmt.Sprintf("Dist: %.2f", d))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatProcessingJobNumericSummary(job *models.ProcessingJob) (string, map[string]interface{}) {
+	out := job.OutputConfig
+	if len(out) == 0 {
+		return "", nil
+	}
+	attrs := make(map[string]interface{}, len(out)+1)
+	attrs["algorithm"] = job.AlgorithmName
+	for k, v := range out {
+		attrs[k] = v
+	}
+
+	var parts []string
+	alg := strings.ToLower(strings.TrimSpace(job.AlgorithmName))
+
+	// Raster statistics / calculator numeric output (handles both JSON-decoded map[string]interface{} and in-memory map[string]float64)
+	var statsMap map[string]interface{}
+	if sm, ok := out["statistics"].(map[string]interface{}); ok {
+		statsMap = sm
+	} else if smF, ok := out["statistics"].(map[string]float64); ok {
+		statsMap = make(map[string]interface{}, len(smF))
+		for k, v := range smF {
+			statsMap[k] = v
+		}
+	}
+	if len(statsMap) > 0 {
+		for k, v := range statsMap {
+			attrs["stat_"+k] = v
+		}
+		if mn, ok := asFloat64(statsMap["min"]); ok {
+			parts = append(parts, fmt.Sprintf("Min: %.2f", mn))
+		}
+		if mx, ok := asFloat64(statsMap["max"]); ok {
+			parts = append(parts, fmt.Sprintf("Max: %.2f", mx))
+		}
+		if mean, ok := asFloat64(statsMap["mean"]); ok {
+			parts = append(parts, fmt.Sprintf("Mean: %.2f", mean))
+		}
+		if std, ok := asFloat64(statsMap["std"]); ok {
+			parts = append(parts, fmt.Sprintf("Std: %.2f", std))
+		}
+		if w, okW := asFloat64(out["width"]); okW {
+			if h, okH := asFloat64(out["height"]); okH {
+				parts = append(parts, fmt.Sprintf("%dx%d px", int(w), int(h)))
+			}
+		} else if w, okW := asFloat64(statsMap["width"]); okW {
+			if h, okH := asFloat64(statsMap["height"]); okH {
+				parts = append(parts, fmt.Sprintf("%dx%d px", int(w), int(h)))
+			}
+		}
+	}
+
+	// Calculate Area & Length numeric output (shows both km²/km and geometric planar values)
+	aSqM, hasASqM := asFloat64(out["total_area_sq_m"])
+	aRaw, hasARaw := asFloat64(out["total_area"])
+	if areaStr := formatAreaWithGeomAndKm(aSqM, hasASqM, aRaw, hasARaw); areaStr != "" {
+		parts = append(parts, "Total Area: "+areaStr)
+	}
+	lM, hasLM := asFloat64(out["total_length_m"])
+	lRaw, hasLRaw := asFloat64(out["total_length"])
+	if lenStr := formatLengthWithGeomAndKm(lM, hasLM, lRaw, hasLRaw); lenStr != "" {
+		parts = append(parts, "Total Length: "+lenStr)
+	}
+
+	// Topology numeric counts
+	if errCnt, ok := asFloat64(out["error_count"]); ok {
+		if int(errCnt) == 0 {
+			parts = append(parts, "0 errors (Valid)")
+		} else {
+			parts = append(parts, fmt.Sprintf("Errors: %d", int(errCnt)))
+		}
+	}
+
+	// Generic feature / pair / contour / pixel counts for analysis tools
+	if len(parts) == 0 {
+		switch alg {
+		case "calculate_geometry", "raster_statistics", "raster_calculator", "spatial_join", "topology", "centroid", "proximity", "distance_matrix", "nearest_facility", "raster_contours":
+			if fc, ok := asFloat64(out["feature_count"]); ok {
+				parts = append(parts, fmt.Sprintf("Features: %d", int(fc)))
+			}
+			if pc, ok := asFloat64(out["pair_count"]); ok {
+				parts = append(parts, fmt.Sprintf("Pairs: %d", int(pc)))
+			}
+		}
+	} else if fc, ok := asFloat64(out["feature_count"]); ok {
+		parts = append(parts, fmt.Sprintf("%d feature(s)", int(fc)))
+	}
+
+	return strings.Join(parts, " · "), attrs
+}
+
+func humanAlgorithmLabel(alg string) string {
+	switch strings.ToLower(strings.TrimSpace(alg)) {
+	case "calculate_geometry":
+		return "Area & Length Analysis"
+	case "raster_statistics":
+		return "Raster Statistics"
+	case "raster_calculator":
+		return "Raster Calculator / Statistics"
+	case "spatial_join":
+		return "Spatial Join"
+	case "topology":
+		return "Topology Validation"
+	case "centroid":
+		return "Centroid Generation"
+	case "proximity":
+		return "Proximity Analysis"
+	case "distance_matrix":
+		return "Distance Matrix"
+	case "nearest_facility":
+		return "Nearest Facility"
+	case "raster_contours":
+		return "Contour Lines"
+	default:
+		return strings.Title(strings.ReplaceAll(alg, "_", " "))
+	}
 }
 
 type WorkspaceRecordsPage struct {
@@ -1506,7 +2064,7 @@ func (s *WorkspaceRegistryService) GetWorkspaceRecordCounts(ctx context.Context,
 	if err := s.checkWorkspaceAccess(ctx, workspaceID, userID, false); err != nil {
 		return nil, err
 	}
-	all := s.aggregateAllWorkspaceRecords(ctx, workspaceID)
+	all := s.aggregateAllWorkspaceRecords(ctx, userID, workspaceID)
 	counts := &models.WorkspaceRecordCounts{All: len(all)}
 	for _, r := range all {
 		switch r.RecordType {
@@ -1518,6 +2076,8 @@ func (s *WorkspaceRegistryService) GetWorkspaceRecordCounts(ctx context.Context,
 			counts.ControlPoints++
 		case models.RecordTypeUserIcon:
 			counts.UserIcons++
+		case models.RecordTypeAnalysis:
+			counts.Analysis++
 		}
 	}
 	return counts, nil
@@ -1527,7 +2087,7 @@ func (s *WorkspaceRegistryService) ListWorkspaceRecords(ctx context.Context, use
 	if err := s.checkWorkspaceAccess(ctx, workspaceID, userID, false); err != nil {
 		return nil, err
 	}
-	all := s.aggregateAllWorkspaceRecords(ctx, workspaceID)
+	all := s.aggregateAllWorkspaceRecords(ctx, userID, workspaceID)
 	counts := models.WorkspaceRecordCounts{All: len(all)}
 	for _, r := range all {
 		switch r.RecordType {
@@ -1539,6 +2099,8 @@ func (s *WorkspaceRegistryService) ListWorkspaceRecords(ctx context.Context, use
 			counts.ControlPoints++
 		case models.RecordTypeUserIcon:
 			counts.UserIcons++
+		case models.RecordTypeAnalysis:
+			counts.Analysis++
 		}
 	}
 
@@ -1555,8 +2117,16 @@ func (s *WorkspaceRegistryService) ListWorkspaceRecords(ctx context.Context, use
 		if recType != models.RecordTypeAll && r.RecordType != recType {
 			continue
 		}
-		if layerFilter != "" && r.WorkspaceLayerID != layerFilter && r.LayerName != layerFilter && r.DatasetID != layerFilter {
-			continue
+		if layerFilter != "" {
+			strippedName := strings.TrimSuffix(r.LayerName, filepath.Ext(r.LayerName))
+			strippedFilter := strings.TrimSuffix(layerFilter, filepath.Ext(layerFilter))
+			matchedLayer := r.WorkspaceLayerID == layerFilter ||
+				r.DatasetID == layerFilter ||
+				strings.EqualFold(r.LayerName, layerFilter) ||
+				strings.EqualFold(strippedName, strippedFilter)
+			if !matchedLayer {
+				continue
+			}
 		}
 		if statusFilter != "" && strings.ToLower(r.Status) != statusFilter {
 			continue
@@ -1654,7 +2224,7 @@ func (s *WorkspaceRegistryService) GetWorkspaceRecord(ctx context.Context, userI
 	if err := s.checkWorkspaceAccess(ctx, workspaceID, userID, false); err != nil {
 		return nil, err
 	}
-	for _, r := range s.aggregateAllWorkspaceRecords(ctx, workspaceID) {
+	for _, r := range s.aggregateAllWorkspaceRecords(ctx, userID, workspaceID) {
 		if r.ID == recordID || r.SourceFeatureID == recordID {
 			return r, nil
 		}
@@ -1674,6 +2244,7 @@ func (s *WorkspaceRegistryService) GetWorkspaceRecordSchema(ctx context.Context,
 		cols = []models.WorkspaceRecordColumn{
 			{Key: "display_name", Label: "Name / Label", Type: "string", DefaultShow: true},
 			{Key: "layer_name", Label: "Layer", Type: "string", DefaultShow: true},
+			{Key: "result_summary", Label: "Metadata / Summary", Type: "string", Tooltip: "Dimensions, resolution, and georeference state.", DefaultShow: true},
 			{Key: "visibility", Label: "Visibility", Type: "boolean", Tooltip: "Controls whether this layer appears on the map.", DefaultShow: true},
 			{Key: "bounds", Label: "Coordinates / Bounds", Type: "bounds", Tooltip: "The geographic area covered by this layer.", DefaultShow: true},
 			{Key: "source_reference", Label: "Local File Location", Type: "string", DefaultShow: false},
@@ -1705,6 +2276,13 @@ func (s *WorkspaceRegistryService) GetWorkspaceRecordSchema(ctx context.Context,
 			{Key: "visibility", Label: "Visibility", Type: "boolean", DefaultShow: true},
 			{Key: "status", Label: "Status", Type: "string", DefaultShow: true},
 		}
+	case models.RecordTypeAnalysis:
+		cols = []models.WorkspaceRecordColumn{
+			{Key: "display_name", Label: "Analysis", Type: "string", DefaultShow: true},
+			{Key: "layer_name", Label: "Output / Layer", Type: "string", DefaultShow: true},
+			{Key: "result_summary", Label: "Numeric Result / Metrics", Type: "string", Tooltip: "Computed numeric values from area, length, raster statistics, spatial join, or topology analysis.", DefaultShow: true},
+			{Key: "status", Label: "Status", Type: "string", DefaultShow: true},
+		}
 	default:
 		// All Records or Vectors — base columns + dynamically discovered attribute fields
 		cols = []models.WorkspaceRecordColumn{
@@ -1712,6 +2290,7 @@ func (s *WorkspaceRegistryService) GetWorkspaceRecordSchema(ctx context.Context,
 			{Key: "layer_name", Label: "Layer", Type: "string", DefaultShow: true},
 			{Key: "record_type", Label: "Category", Type: "string", DefaultShow: rt == "" || rt == models.RecordTypeAll},
 			{Key: "geometry_type", Label: "Geometry", Type: "string", DefaultShow: true},
+			{Key: "result_summary", Label: "Result / Metrics", Type: "string", Tooltip: "Computed area, length, centroid, raster statistics, or analysis metrics.", DefaultShow: true},
 			{Key: "coordinates", Label: "Coordinates / Extent", Type: "coords", Tooltip: "Geographic position or bounding box.", DefaultShow: true},
 			{Key: "crs", Label: "CRS", Type: "string", Tooltip: "Coordinate Reference System — defines how locations are positioned on the map.", DefaultShow: true},
 			{Key: "visibility", Label: "Visibility", Type: "boolean", Tooltip: "Controls whether this layer appears on the map.", DefaultShow: true},
@@ -1739,6 +2318,28 @@ func (s *WorkspaceRegistryService) GetWorkspaceRecordSchema(ctx context.Context,
 					DefaultShow: len(seenFields) <= 4 && rt == models.RecordTypeVector,
 					Dynamic:     true,
 				})
+			}
+		}
+		if s.gisService != nil && s.gisService.GetGISRepo() != nil {
+			gisLayers, _ := s.gisService.GetGISRepo().GetLayers(ctx, workspaceID)
+			for _, gl := range gisLayers {
+				if layerID != "" && gl.LayerID != layerID && !strings.EqualFold(gl.LayerName, layerID) && gl.DatasetID != layerID {
+					continue
+				}
+				flds, _ := s.gisService.GetGISRepo().GetLayerFields(ctx, gl.LayerID)
+				for _, f := range flds {
+					if f.FieldName == "" || strings.HasPrefix(f.FieldName, "_") || seenFields[f.FieldName] {
+						continue
+					}
+					seenFields[f.FieldName] = true
+					cols = append(cols, models.WorkspaceRecordColumn{
+						Key:         "attr:" + f.FieldName,
+						Label:       f.FieldName,
+						Type:        firstNonEmptyStr(f.FieldType, "string"),
+						DefaultShow: len(seenFields) <= 4 && rt == models.RecordTypeVector,
+						Dynamic:     true,
+					})
+				}
 			}
 		}
 	}
@@ -1870,13 +2471,14 @@ func (s *WorkspaceRegistryService) ExportWorkspaceRecords(ctx context.Context, u
 				}
 			}
 			props := map[string]interface{}{
-				"id":            r.ID,
-				"display_name":  r.DisplayName,
-				"layer_name":    r.LayerName,
-				"record_type":   r.RecordType,
-				"geometry_type": r.GeometryType,
-				"crs":           r.CRS,
-				"status":        r.Status,
+				"id":             r.ID,
+				"display_name":   r.DisplayName,
+				"layer_name":     r.LayerName,
+				"record_type":    r.RecordType,
+				"geometry_type":  r.GeometryType,
+				"result_summary": r.ResultSummary,
+				"crs":            r.CRS,
+				"status":         r.Status,
 			}
 			for k, v := range r.Attributes {
 				props[k] = v
@@ -1910,7 +2512,7 @@ func (s *WorkspaceRegistryService) ExportWorkspaceRecords(ctx context.Context, u
 	}
 	sort.Strings(attrKeys)
 
-	headers := append([]string{"id", "display_name", "record_type", "layer_name", "geometry_type", "crs", "visibility", "status", "coordinates"}, attrKeys...)
+	headers := append([]string{"id", "display_name", "record_type", "layer_name", "geometry_type", "result_summary", "crs", "visibility", "status", "coordinates"}, attrKeys...)
 	_ = w.Write(headers)
 	for _, r := range records {
 		coordStr := ""
@@ -1920,7 +2522,7 @@ func (s *WorkspaceRegistryService) ExportWorkspaceRecords(ctx context.Context, u
 			coordStr = fmt.Sprintf("[%.4f, %.4f, %.4f, %.4f]", r.Bounds[0], r.Bounds[1], r.Bounds[2], r.Bounds[3])
 		}
 		row := []string{
-			r.ID, r.DisplayName, r.RecordType, r.LayerName, r.GeometryType, r.CRS,
+			r.ID, r.DisplayName, r.RecordType, r.LayerName, r.GeometryType, r.ResultSummary, r.CRS,
 			strconv.FormatBool(r.Visibility), r.Status, coordStr,
 		}
 		for _, k := range attrKeys {

@@ -190,9 +190,6 @@ export default function WorkspaceMenuBar({
         { label: "Clip Raster…", action: () => run(() => onRunAlgorithm?.("raster_clip")) },
         { label: "Reproject Raster…", action: () => run(() => onRunAlgorithm?.("raster_reproject")) },
         { label: "Resample Raster…", action: () => run(() => onRunAlgorithm?.("raster_resample")) },
-        { type: "sep" },
-        { label: "Hillshade…", action: () => run(() => onRunAlgorithm?.("raster_hillshade")) },
-        { label: "Contours…", action: () => run(() => onRunAlgorithm?.("raster_contours")) },
       ],
     },
     {

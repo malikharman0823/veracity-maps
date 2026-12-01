@@ -17,6 +17,7 @@ import (
 	"github.com/malikharman0823/veracity-maps/functions/profile"
 	"github.com/malikharman0823/veracity-maps/functions/projects"
 	"github.com/malikharman0823/veracity-maps/functions/publish"
+	"github.com/malikharman0823/veracity-maps/functions/terrain"
 	"github.com/malikharman0823/veracity-maps/functions/upload"
 	"github.com/malikharman0823/veracity-maps/functions/workspaceregistry"
 	"github.com/malikharman0823/veracity-maps/models"
@@ -39,6 +40,7 @@ type Router struct {
 	mapsH      *maps.Handler
 	gisH       *gis.Handler
 	procH      *processing.Handler
+	terrainH   *terrain.Handler
 	baseLayerH *baselayers.Handler
 	wsRegH     *workspaceregistry.Handler
 	publishH   *publish.Handler
@@ -61,10 +63,16 @@ func (rt *Router) SetMapsHandler(mh *maps.Handler) {
 	if mh != nil && rt.gisH != nil {
 		gisSvc := services.NewGISService(rt.gisH.GetService().GetGISRepo(), mh.GetMapRepo(), rt.repo)
 		rt.gisH = gis.NewHandler(gisSvc)
-		rt.procH = processing.NewHandler(services.NewProcessingService(repository.NewMemoryProcessingRepository(), gisSvc, mh.GetMapRepo(), rt.repo, ""))
+		var procRepo repository.ProcessingRepo = repository.NewMemoryProcessingRepository()
+		if rt.procH != nil && rt.procH.GetService() != nil && rt.procH.GetService().GetProcessingRepo() != nil {
+			procRepo = rt.procH.GetService().GetProcessingRepo()
+		}
+		rt.procH = processing.NewHandler(services.NewProcessingService(procRepo, gisSvc, mh.GetMapRepo(), rt.repo, ""))
+		rt.terrainH = terrain.NewHandler(rt.procH.GetService())
 		if rt.wsRegH != nil {
 			rt.wsRegH.GetService().SetGISService(gisSvc)
 			rt.wsRegH.GetService().SetMapRepo(mh.GetMapRepo())
+			rt.wsRegH.GetService().SetProcessingRepo(procRepo)
 		}
 	}
 	if mh != nil && rt.baseLayerH != nil {
@@ -91,6 +99,9 @@ func (rt *Router) SetWorkspaceRegistryHandler(wrh *workspaceregistry.Handler) {
 		if rt.gisH != nil {
 			wrh.GetService().SetGISService(rt.gisH.GetService())
 		}
+		if rt.procH != nil && rt.procH.GetService() != nil && rt.procH.GetService().GetProcessingRepo() != nil {
+			wrh.GetService().SetProcessingRepo(rt.procH.GetService().GetProcessingRepo())
+		}
 	}
 }
 
@@ -101,9 +112,15 @@ func (rt *Router) SetGISHandler(gh *gis.Handler) {
 		if rt.mapsH != nil {
 			mr = rt.mapsH.GetMapRepo()
 		}
-		rt.procH = processing.NewHandler(services.NewProcessingService(repository.NewMemoryProcessingRepository(), gh.GetService(), mr, rt.repo, ""))
+		var procRepo repository.ProcessingRepo = repository.NewMemoryProcessingRepository()
+		if rt.procH != nil && rt.procH.GetService() != nil && rt.procH.GetService().GetProcessingRepo() != nil {
+			procRepo = rt.procH.GetService().GetProcessingRepo()
+		}
+		rt.procH = processing.NewHandler(services.NewProcessingService(procRepo, gh.GetService(), mr, rt.repo, ""))
+		rt.terrainH = terrain.NewHandler(rt.procH.GetService())
 		if rt.wsRegH != nil {
 			rt.wsRegH.GetService().SetGISService(gh.GetService())
+			rt.wsRegH.GetService().SetProcessingRepo(procRepo)
 		}
 		if rt.exportH != nil && rt.exportH.GetService() != nil {
 			rt.exportH.GetService().SetGISService(gh.GetService())
@@ -113,6 +130,12 @@ func (rt *Router) SetGISHandler(gh *gis.Handler) {
 
 func (rt *Router) SetProcessingHandler(ph *processing.Handler) {
 	rt.procH = ph
+	if ph != nil && ph.GetService() != nil {
+		rt.terrainH = terrain.NewHandler(ph.GetService())
+		if rt.wsRegH != nil && rt.wsRegH.GetService() != nil {
+			rt.wsRegH.GetService().SetProcessingRepo(ph.GetService().GetProcessingRepo())
+		}
+	}
 }
 
 func NewRouter(
@@ -1777,6 +1800,13 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		cleanProcPath := strings.TrimPrefix(path, "/api")
 		user := GetUser(r)
 		sessionID := GetSessionID(r)
+		requireProcAuth := func() bool {
+			if rt.authRepo != nil && user == nil {
+				models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required", nil, nil)
+				return false
+			}
+			return true
+		}
 
 		// 10a. Processing Toolbox Discovery & Generic Execution
 		if cleanProcPath == "/processing/algorithms" && r.Method == http.MethodGet {
@@ -1795,15 +1825,24 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if cleanProcPath == "/processing/execute" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.ExecuteProcessingJob(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/processing/presets" {
 			if r.Method == http.MethodGet {
+				if !requireProcAuth() {
+					return
+				}
 				rt.procH.ListPresets(w, r, user)
 				return
 			}
 			if r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
 				rt.procH.SavePreset(w, r, user)
 				return
 			}
@@ -1811,6 +1850,9 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(cleanProcPath, "/processing/presets/") && r.Method == http.MethodDelete {
 			presetID := strings.TrimPrefix(cleanProcPath, "/processing/presets/")
 			if presetID != "" {
+				if !requireProcAuth() {
+					return
+				}
 				rt.procH.DeletePreset(w, r, user, presetID)
 				return
 			}
@@ -1818,12 +1860,18 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 
 		// 10b. Buffer Analysis (/analysis/buffer & /analysis/buffer/:jobId)
 		if cleanProcPath == "/analysis/buffer" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.BufferAnalysis(w, r, user, sessionID)
 			return
 		}
 		if strings.HasPrefix(cleanProcPath, "/analysis/buffer/") && r.Method == http.MethodGet {
 			jobID := strings.TrimPrefix(cleanProcPath, "/analysis/buffer/")
 			if jobID != "" {
+				if !requireProcAuth() {
+					return
+				}
 				rt.procH.GetBufferJob(w, r, user, jobID)
 				return
 			}
@@ -1831,92 +1879,214 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 
 		// 10c. Overlay Analysis
 		if cleanProcPath == "/analysis/intersection" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.OverlayAnalysis(w, r, user, sessionID, "intersection")
 			return
 		}
 		if cleanProcPath == "/analysis/union" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.OverlayAnalysis(w, r, user, sessionID, "union")
 			return
 		}
 		if cleanProcPath == "/analysis/difference" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.OverlayAnalysis(w, r, user, sessionID, "difference")
 			return
 		}
 		if cleanProcPath == "/analysis/clip" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.OverlayAnalysis(w, r, user, sessionID, "clip")
 			return
 		}
 		if cleanProcPath == "/analysis/dissolve" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.DissolveAnalysis(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/analysis/symmetrical-difference" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.OverlayAnalysis(w, r, user, sessionID, "symmetrical_difference")
 			return
 		}
 
 		// 10d. Spatial Join
 		if cleanProcPath == "/analysis/spatial-join" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.SpatialJoin(w, r, user, sessionID)
 			return
 		}
 
 		// 10e. Proximity Analysis
 		if cleanProcPath == "/analysis/proximity" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.ProximityAnalysis(w, r, user, sessionID, "proximity")
 			return
 		}
 		if cleanProcPath == "/analysis/distance-matrix" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.ProximityAnalysis(w, r, user, sessionID, "distance_matrix")
 			return
 		}
 		if cleanProcPath == "/analysis/nearest-facility" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.ProximityAnalysis(w, r, user, sessionID, "nearest_facility")
 			return
 		}
 
 		// 10f. Heatmap KDE Generation
 		if cleanProcPath == "/analysis/heatmap" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.HeatmapGeneration(w, r, user, sessionID)
 			return
 		}
 
 		// 10g. Raster Processing Toolbox
 		if cleanProcPath == "/raster/clip" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterClip(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/raster/reproject" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterReproject(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/raster/resample" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterResample(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/raster/calculator" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterCalculator(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/raster/align" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterAlign(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/raster/mosaic" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterMosaic(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/raster/contours" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterContours(w, r, user, sessionID)
 			return
 		}
 		if cleanProcPath == "/raster/hillshade" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.RasterHillshade(w, r, user, sessionID)
 			return
 		}
 
+		// 10g-2. Raster Terrain Analysis (Strict DEM Validation, GDAL/Whitebox/RichDEM, AI Assist, PNG/JPG Reconstruction)
+		// /api/terrain/engines /api/terrain/inspect /api/terrain/inspect-layer /api/terrain/reconstruct /api/terrain/recommend /api/terrain/hillshade /api/terrain/contours /api/terrain/jobs/
+		if rt.terrainH != nil {
+			if cleanProcPath == "/terrain/engines" && r.Method == http.MethodGet {
+				rt.terrainH.GetEngines(w, r)
+				return
+			}
+			if cleanProcPath == "/terrain/inspect" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.InspectDEM(w, r, user)
+				return
+			}
+			if cleanProcPath == "/terrain/inspect-layer" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.InspectLayer(w, r, user)
+				return
+			}
+			if cleanProcPath == "/terrain/reconstruct" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.ReconstructSurface(w, r, user)
+				return
+			}
+			if cleanProcPath == "/terrain/recommend" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.RecommendParams(w, r, user)
+				return
+			}
+			if cleanProcPath == "/terrain/hillshade" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.RunHillshade(w, r, user, sessionID)
+				return
+			}
+			if cleanProcPath == "/terrain/contours" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.RunContours(w, r, user, sessionID)
+				return
+			}
+			if strings.HasPrefix(cleanProcPath, "/terrain/jobs/") && strings.HasSuffix(cleanProcPath, "/download") && r.Method == http.MethodGet {
+				trimmed := strings.TrimPrefix(cleanProcPath, "/terrain/jobs/")
+				jobID := strings.TrimSuffix(trimmed, "/download")
+				if jobID != "" && !strings.Contains(jobID, "/") {
+					if !requireProcAuth() {
+						return
+					}
+					rt.terrainH.DownloadOutput(w, r, user, jobID)
+					return
+				}
+			}
+		}
+
 		// 10h. Topology Validation & Fixes
 		if cleanProcPath == "/analysis/topology" && r.Method == http.MethodPost {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.TopologyValidation(w, r, user, sessionID)
 			return
 		}
@@ -1928,16 +2098,25 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 				switch parts[1] {
 				case "results":
 					if r.Method == http.MethodGet {
+						if !requireProcAuth() {
+							return
+						}
 						rt.procH.GetTopologyResults(w, r, user, jobID)
 						return
 					}
 				case "errors":
 					if r.Method == http.MethodGet {
+						if !requireProcAuth() {
+							return
+						}
 						rt.procH.GetTopologyErrors(w, r, user, jobID)
 						return
 					}
 				case "fix":
 					if r.Method == http.MethodPost {
+						if !requireProcAuth() {
+							return
+						}
 						rt.procH.FixTopologyErrors(w, r, user, jobID)
 						return
 					}
@@ -1947,6 +2126,9 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 
 		// 10i. Processing Jobs Lifecycle (/jobs, /jobs/:jobId, /jobs/:jobId/cancel, /jobs/:jobId/result, /jobs/:jobId/logs)
 		if cleanProcPath == "/jobs" && r.Method == http.MethodGet {
+			if !requireProcAuth() {
+				return
+			}
 			rt.procH.ListJobs(w, r, user)
 			return
 		}
@@ -1954,6 +2136,9 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			sub := strings.TrimPrefix(cleanProcPath, "/jobs/")
 			parts := strings.Split(sub, "/")
 			if len(parts) == 1 && parts[0] != "" && r.Method == http.MethodGet {
+				if !requireProcAuth() {
+					return
+				}
 				rt.procH.GetJob(w, r, user, parts[0])
 				return
 			}
@@ -1962,16 +2147,25 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 				switch parts[1] {
 				case "cancel":
 					if r.Method == http.MethodPost {
+						if !requireProcAuth() {
+							return
+						}
 						rt.procH.CancelJob(w, r, user, jobID)
 						return
 					}
 				case "result":
 					if r.Method == http.MethodGet {
+						if !requireProcAuth() {
+							return
+						}
 						rt.procH.GetJobResult(w, r, user, jobID)
 						return
 					}
 				case "logs":
 					if r.Method == http.MethodGet {
+						if !requireProcAuth() {
+							return
+						}
 						rt.procH.GetJobLogs(w, r, user, jobID)
 						return
 					}

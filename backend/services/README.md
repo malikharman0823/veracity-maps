@@ -137,3 +137,6 @@ never send external traffic.
 - **Key Methods**:
   - `ResolveRenderableRasterPath(dataset, variant)`: Resolves active image path for browser display, MBTiles generation, and MapLibre overlay rendering without altering original `StoragePath`. If background removal is active (`background_removal.enabled == true`), prioritizes `processed_transparent.png` over opaque `enhanced.png` so transparent backgrounds are rendered consistently whether enhancement is active or queried via `?variant=enhanced`.
   - `EnhanceDataset(sessionID, datasetID, opts)`: Executes enhancement pipeline and automatically re-applies background removal onto the newly generated upscaled raster if transparency was previously enabled.
+
+### 5. `terrain_service.go`
+- **Purpose**: Orchestrates Raster Terrain Analysis (`InspectDEM`, `InspectLayer`, `ReconstructSurface`, `RecommendParams`, `RunHillshade`, `RunContours`, and downloadable terrain job outputs) using GDAL, WhiteboxTools, optional RichDEM, and Depth Anything V2 ONNX depth estimation.

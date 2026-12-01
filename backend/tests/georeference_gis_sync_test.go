@@ -156,3 +156,100 @@ func TestGeoreferenceSyncsGISRasterLayerAndCrossSessionState(t *testing.T) {
 		t.Fatalf("expected sessA dataset copy to be synced as completed, got status=%q mapLayer=%v", origAfter.GeoreferenceStatus, origAfter.MapLayer)
 	}
 }
+
+func TestDifferenceOverlayWithRasterFootprintAndSelfGuard(t *testing.T) {
+	ctx := context.Background()
+	sessionRepo := repository.NewSessionRepository()
+	gisRepo := repository.NewMemoryGISRepository()
+	procRepo := repository.NewMemoryProcessingRepository()
+	gisService := services.NewGISService(gisRepo, nil, sessionRepo)
+	procService := services.NewProcessingService(procRepo, gisService, nil, sessionRepo, t.TempDir())
+
+	mapID := "map_diff_test"
+	userID := "user_1"
+
+	// Create vector layer "abc" with a polygon covering [77.10, 28.50, 77.30, 28.70]
+	abcLayer, err := gisService.CreateLayer(ctx, userID, models.CreateLayerRequest{
+		MapID:        mapID,
+		LayerName:    "abc",
+		LayerType:    "vector",
+		GeometryType: "Polygon",
+	})
+	if err != nil {
+		t.Fatalf("create abc layer failed: %v", err)
+	}
+	abcGeom := models.GeoJSONGeometry{
+		Type:        "Polygon",
+		Coordinates: []byte(`[[[77.10,28.50],[77.30,28.50],[77.30,28.70],[77.10,28.70],[77.10,28.50]]]`),
+	}
+	if _, err := gisService.CreateFeature(ctx, userID, models.CreateFeatureRequest{
+		LayerID:    abcLayer.LayerID,
+		Geometry:   abcGeom,
+		Properties: map[string]interface{}{"name": "outer"},
+		CRS:        "EPSG:4326",
+	}); err != nil {
+		t.Fatalf("create abc feature failed: %v", err)
+	}
+
+	// Create georeferenced raster layer inside "abc": [77.15, 28.55, 77.25, 28.65]
+	rasterLayer, err := gisService.CreateLayer(ctx, userID, models.CreateLayerRequest{
+		MapID:        mapID,
+		DatasetID:    "ds_img_1",
+		LayerName:    "images",
+		LayerType:    "raster",
+		GeometryType: "Raster",
+		Bounds:       []float64{77.15, 28.55, 77.25, 28.65},
+	})
+	if err != nil {
+		t.Fatalf("create raster layer failed: %v", err)
+	}
+
+	// 1. Subtracting abc from abc must be rejected cleanly
+	if _, err := procService.SubmitOverlayAnalysis(ctx, userID, "", "difference", models.OverlayRequest{
+		MapID:       mapID,
+		InputLayerA: abcLayer.LayerID,
+		InputLayerB: abcLayer.LayerID,
+		Operation:   "difference",
+		OutputName:  "Self Diff",
+	}); err == nil {
+		t.Fatalf("expected difference(abc, abc) to be rejected")
+	}
+
+	// 2. Subtracting georeferenced raster footprint from abc must succeed, preserve abc, and produce non-empty output
+	job, err := procService.SubmitOverlayAnalysis(ctx, userID, "", "difference", models.OverlayRequest{
+		MapID:       mapID,
+		InputLayerA: abcLayer.LayerID,
+		InputLayerB: rasterLayer.LayerID,
+		Operation:   "difference",
+		OutputName:  "abc minus raster",
+	})
+	if err != nil {
+		t.Fatalf("difference(abc, raster) failed: %v", err)
+	}
+	if job.Status != "completed" {
+		t.Fatalf("expected completed job, got %q (err=%q)", job.Status, job.ErrorMessage)
+	}
+	outLayerID, _ := job.OutputConfig["output_layer_id"].(string)
+	if outLayerID == "" {
+		t.Fatalf("expected output_layer_id in job output, got %+v", job.OutputConfig)
+	}
+
+	// Verify output layer has features and valid bounds
+	outLayer, err := gisRepo.GetLayer(ctx, outLayerID)
+	if err != nil {
+		t.Fatalf("get output layer failed: %v", err)
+	}
+	if len(outLayer.Bounds) != 4 {
+		t.Fatalf("expected output layer to have 4-element bounds, got %v", outLayer.Bounds)
+	}
+	outFeats, err := gisRepo.GetFeatures(ctx, outLayerID, nil)
+	if err != nil || len(outFeats) == 0 {
+		t.Fatalf("expected >=1 output feature in difference result, got %d (err=%v)", len(outFeats), err)
+	}
+
+	// Verify original abc layer is completely preserved and still has its feature
+	abcFeats, err := gisRepo.GetFeatures(ctx, abcLayer.LayerID, nil)
+	if err != nil || len(abcFeats) != 1 {
+		t.Fatalf("expected abc layer to still have 1 feature, got %d (err=%v)", len(abcFeats), err)
+	}
+}

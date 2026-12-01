@@ -56,8 +56,6 @@ const CORE_ALGORITHM_IDS = new Set([
   "raster_resample",
   "raster_statistics",
   "raster_calculator",
-  "raster_hillshade",
-  "raster_contours",
 ])
 
 export default function ProcessingToolboxModal({
