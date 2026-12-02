@@ -140,28 +140,73 @@ func (h *Handler) ListPublished(w http.ResponseWriter, r *http.Request, user *mo
 	})
 }
 
-// ExportCustomLocalTiles handles POST /api/export/custom-local-tiles
-// and streams a strict V-Mapplotter / VTAS webtiles_xyz ZIP combining all visible
+// ExportCustomLocalTiles handles POST /api/export/custom-local-tiles and POST /api/export
+// and streams a strict V-Mapplotter / VTAS webtiles_xyz ZIP (Custom_Local_Tiles.zip) combining all visible
 // raster and non-point vector layers as a single XYZ PNG tile layer in exact layer_stack order.
 func (h *Handler) ExportCustomLocalTiles(w http.ResponseWriter, r *http.Request, user *models.User, sessionID string) {
 	if r.Method != http.MethodPost {
 		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is supported", nil, nil)
 		return
 	}
-	var req models.PublishMapRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid export request payload", err.Error(), nil)
+	var payload struct {
+		models.PublishMapRequest
+		Format      string `json:"format"`
+		ProjectName string `json:"project_name"`
+		Options     *struct {
+			MinZoom *int `json:"min_zoom"`
+			MaxZoom *int `json:"max_zoom"`
+		} `json:"options"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil && !errors.Is(err, io.EOF) {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid export request payload", err.Error(), nil)
+			return
+		}
+	}
+	normFmt := strings.ToLower(strings.TrimSpace(payload.Format))
+	if normFmt != "" && normFmt != "custom_local_tiles" {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_EXPORT_FORMAT", fmt.Sprintf("Unsupported export format %q; only custom_local_tiles is supported", payload.Format), nil, nil)
 		return
+	}
+	req := payload.PublishMapRequest
+	if strings.TrimSpace(req.Name) == "" && strings.TrimSpace(payload.ProjectName) != "" {
+		req.Name = strings.TrimSpace(payload.ProjectName)
+	}
+	if payload.Options != nil {
+		if req.MinZoom == nil && payload.Options.MinZoom != nil {
+			req.MinZoom = payload.Options.MinZoom
+		}
+		if req.MaxZoom == nil && payload.Options.MaxZoom != nil {
+			req.MaxZoom = payload.Options.MaxZoom
+		}
 	}
 	ownerID := ""
 	if user != nil {
 		ownerID = user.ID
 	}
-	zipBytes, filename, err := h.svc.ExportCustomLocalTilesZIP(r.Context(), sessionID, ownerID, req)
+	zipBytes, _, err := h.svc.ExportCustomLocalTilesZIP(r.Context(), sessionID, ownerID, req)
 	if err != nil {
 		writePublishErr(w, err)
 		return
 	}
+	tmpZip, tmpErr := os.CreateTemp("", "veracity_export_validate_*.zip")
+	if tmpErr != nil {
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed validating export archive", tmpErr.Error(), nil)
+		return
+	}
+	tmpPath := tmpZip.Name()
+	_, wErr := tmpZip.Write(zipBytes)
+	_ = tmpZip.Close()
+	defer os.Remove(tmpPath)
+	if wErr != nil {
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed validating export archive", wErr.Error(), nil)
+		return
+	}
+	if _, valErr := services.ValidateExport(tmpPath, "custom_local_tiles", sessionID); valErr != nil {
+		models.WriteError(w, http.StatusInternalServerError, "EXPORT_VALIDATION_FAILED", valErr.Error(), nil, nil)
+		return
+	}
+	const filename = "Custom_Local_Tiles.zip"
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.Header().Set("Content-Length", strconv.Itoa(len(zipBytes)))

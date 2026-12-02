@@ -48,25 +48,30 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request, datasetID strin
 		return
 	}
 
-	format := "project_zip"
+	format := "custom_local_tiles"
 	var req ExportRequest
 	isSelective := false
 
 	switch r.Method {
 	case http.MethodPost:
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		if req.Format != "" {
-			format = req.Format
-		} else {
-			format = "custom_local_tiles"
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+		if strings.TrimSpace(req.Format) != "" {
+			format = strings.ToLower(strings.TrimSpace(req.Format))
 		}
 		isSelective = true
 	case http.MethodGet:
-		if qFormat := r.URL.Query().Get("format"); qFormat != "" {
-			format = qFormat
+		if qFormat := strings.TrimSpace(r.URL.Query().Get("format")); qFormat != "" {
+			format = strings.ToLower(qFormat)
 		}
 	default:
 		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET or POST method is supported", nil, nil)
+		return
+	}
+
+	if format != "custom_local_tiles" {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_EXPORT_FORMAT", fmt.Sprintf("Unsupported export format %q; only custom_local_tiles is supported", format), nil, nil)
 		return
 	}
 
@@ -137,11 +142,26 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request, datasetID strin
 	}
 
 	downloadURL := fmt.Sprintf("/api/exports/%s/download?session_id=%s&file=%s", datasetID, sessionID, filename)
+	var fileSize int64
+	if fi, statErr := os.Stat(filePath); statErr == nil {
+		fileSize = fi.Size()
+	}
+	var tileCount, minZoom, maxZoom int
+	if insp, inspErr := services.InspectCustomLocalTilesZIP(filePath); inspErr == nil && insp != nil {
+		tileCount = insp.TileCount
+		minZoom = insp.MinZoom
+		maxZoom = insp.MaxZoom
+	}
 	models.WriteJSON(w, http.StatusOK, ExportResponse{
 		ExportID:    datasetID,
-		DownloadURL: downloadURL,
-		Format:      format,
+		Status:      "completed",
+		Format:      "custom_local_tiles",
 		Filename:    filename,
+		DownloadURL: downloadURL,
+		FileSize:    fileSize,
+		TileCount:   tileCount,
+		MinZoom:     minZoom,
+		MaxZoom:     maxZoom,
 	})
 }
 

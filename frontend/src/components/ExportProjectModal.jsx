@@ -13,7 +13,7 @@ import {
   FolderOpen,
 } from "lucide-react"
 import {
-  exportMTMapPackage,
+  exportCustomLocalTilesZip,
   openMTMapPackage,
   publishSharedMap,
   deleteSharedMap,
@@ -28,89 +28,84 @@ export default function ExportProjectModal({
   primaryDatasetId,
   workspaceId = null,
   layerOrder = ["vector", "raster", "base"],
-  layerStack = [],
-  onToggleLayerOrder,
   error = null,
 }) {
   const [exportError, setExportError] = useState("")
   const [downloadingLocal, setDownloadingLocal] = useState(false)
+  const [minZoom, setMinZoom] = useState("15")
+  const [maxZoom, setMaxZoom] = useState("19")
   const [sharing, setSharing] = useState(false)
   const [sharedLink, setSharedLink] = useState(null)
   const [copied, setCopied] = useState(false)
   const [reopening, setReopening] = useState(false)
   const [reopenMessage, setReopenMessage] = useState("")
   const reopenInputRef = useRef(null)
+  const exportAbortRef = useRef(null)
 
   if (!open) return null
 
   const primaryDs = datasets.find((d) => d.id === primaryDatasetId)
   const projectName = manifest?.name || primaryDs?.name || "Veracity Project"
 
-  const effectiveLayerStack = (() => {
-    if (Array.isArray(layerStack) && layerStack.length > 0) {
-      return layerStack.map(({ kind, id, name }) => ({ kind, id, name }))
-    }
-    const items = []
-    const seen = new Set()
-    const visibleGis = Array.isArray(gisLayers)
-      ? gisLayers.filter((l) => l && l.is_visible !== false)
-      : []
-    for (const l of visibleGis) {
-      const kind = l.layer_type === "raster" ? "raster" : "vector"
-      const id = kind === "raster" ? (l.dataset_id || l.layer_id || l.id) : (l.layer_id || l.id || l.dataset_id)
-      const key = `${kind}:${id || l.layer_name || l.name}`
-      if (!seen.has(key)) {
-        seen.add(key)
-        items.push({ kind, id: id || "", name: l.layer_name || l.name || "" })
-      }
-    }
-    const members = Array.isArray(manifest?.members) ? manifest.members : []
-    for (const m of members) {
-      if (!m || m.visible === false || !m.dataset_id) continue
-      const key = `raster:${m.dataset_id}`
-      if (!seen.has(key)) {
-        seen.add(key)
-        items.push({ kind: "raster", id: m.dataset_id, name: m.name || m.filename || "" })
-      }
-    }
-    if (items.length === 0 && primaryDatasetId) {
-      items.push({
-        kind: "raster",
-        id: primaryDatasetId,
-        name: primaryDs?.filename || primaryDs?.name || "",
-      })
-    }
-    return items
-  })()
+  const parsedMinZ = Number.parseInt(minZoom, 10)
+  const parsedMaxZ = Number.parseInt(maxZoom, 10)
+  const validZooms =
+    Number.isFinite(parsedMinZ) &&
+    Number.isFinite(parsedMaxZ) &&
+    parsedMinZ >= 0 &&
+    parsedMaxZ >= parsedMinZ &&
+    parsedMaxZ <= 22
 
-  const handleDownloadMTMap = async () => {
+  const handleDownloadCustomLocalTiles = async () => {
     if (downloadingLocal) return
     setDownloadingLocal(true)
     setExportError("")
+    const controller = new AbortController()
+    exportAbortRef.current = controller
     try {
-      const { blob, filename } = await exportMTMapPackage({
-        workspace_id: workspaceId || primaryDatasetId,
-        dataset_id: primaryDatasetId,
-        name: projectName,
-        layer_order: layerOrder,
-      })
+      const { blob, filename } = await exportCustomLocalTilesZip(
+        {
+          format: "custom_local_tiles",
+          project_name: projectName,
+          workspace_id: workspaceId || primaryDatasetId,
+          dataset_id: primaryDatasetId,
+          name: projectName,
+          layer_order: layerOrder,
+          min_zoom: Number.isFinite(parsedMinZ) ? parsedMinZ : undefined,
+          max_zoom: Number.isFinite(parsedMaxZ) ? parsedMaxZ : undefined,
+          options: {
+            min_zoom: Number.isFinite(parsedMinZ) ? parsedMinZ : undefined,
+            max_zoom: Number.isFinite(parsedMaxZ) ? parsedMaxZ : undefined,
+          },
+        },
+        { signal: controller.signal }
+      )
       const blobUrl = window.URL.createObjectURL(blob)
       const a = document.createElement("a")
       a.href = blobUrl
-      a.download = filename || `${projectName}.mtmap`
+      a.download = filename || "Custom_Local_Tiles.zip"
       document.body.appendChild(a)
       a.click()
       a.remove()
       window.URL.revokeObjectURL(blobUrl)
     } catch (err) {
-      setExportError(
-        err?.response?.data?.error?.details ||
-          err?.response?.data?.error?.message ||
-          "Failed to export .mtmap package."
-      )
+      if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
+        setExportError("Export cancelled.")
+      } else {
+        setExportError(
+          err?.response?.data?.error?.details ||
+            err?.response?.data?.error?.message ||
+            "Failed to export Custom Local Tiles ZIP."
+        )
+      }
     } finally {
+      exportAbortRef.current = null
       setDownloadingLocal(false)
     }
+  }
+
+  const handleCancelExport = () => {
+    exportAbortRef.current?.abort()
   }
 
   const handleShareMap = async () => {
@@ -140,7 +135,7 @@ export default function ExportProjectModal({
     setSharedLink(null)
   }
 
-  const handleReopenMTMap = async (event) => {
+  const handleReopenPackage = async (event) => {
     const file = event.target.files?.[0]
     event.target.value = ""
     if (!file || reopening) return
@@ -155,7 +150,7 @@ export default function ExportProjectModal({
       setTimeout(() => window.location.reload(), 600)
     } catch (err) {
       setExportError(
-        err?.response?.data?.error?.message || "Failed to open .mtmap package."
+        err?.response?.data?.error?.message || "Failed to open package."
       )
     } finally {
       setReopening(false)
@@ -184,10 +179,10 @@ export default function ExportProjectModal({
             </div>
             <div>
               <h2 id="export-modal-title" className="text-sm font-bold text-neutral-900 dark:text-white">
-                Export Map Tiles
+                Export Custom Local Tiles
               </h2>
               <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                Custom Local Tiles (XYZ ZIP)
+                Output format: Custom Local Tiles ZIP (<span className="font-mono">Custom_Local_Tiles.zip</span>)
               </p>
             </div>
           </div>
@@ -210,52 +205,101 @@ export default function ExportProjectModal({
             </div>
           )}
 
-          {/* Export Local Map (.mtmap) */}
+          {/* Export Custom Local Tiles ZIP */}
           <div className="p-4 rounded-[10px] border border-neutral-200 dark:border-[#2e2e2e] bg-neutral-50/70 dark:bg-[#202020] space-y-3">
-            <div className="flex items-center gap-2">
-              <FolderArchive className="size-4 text-amber-500 shrink-0" />
-              <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
-                Export Local Map (.mtmap)
-              </h3>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FolderArchive className="size-4 text-amber-500 shrink-0" />
+                <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
+                  Custom Local Tiles ZIP
+                </h3>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                custom_local_tiles
+              </span>
             </div>
             <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Packages rasters, vector overlays, terrain layers, buildings, icons, styles, and manifest into a single portable <span className="font-mono">.mtmap</span> file that can be reopened offline without server datasets.
+              Exports root-level 256×256 EPSG:3857 PNG XYZ tiles (<span className="font-mono">{"{z}/{x}/{y}.png"}</span>) with <span className="font-mono">metadata.json</span>, <span className="font-mono">tilemapresource.xml</span>, <span className="font-mono">leaflet.html</span>, and <span className="font-mono">index.html</span>.
             </p>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                  Min Zoom
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={22}
+                  value={minZoom}
+                  onChange={(e) => setMinZoom(e.target.value)}
+                  disabled={downloadingLocal}
+                  className="w-full px-2.5 py-1.5 rounded-[6px] bg-white dark:bg-[#151515] border border-neutral-300 dark:border-[#333] text-xs"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-neutral-700 dark:text-neutral-300">
+                  Max Zoom
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={22}
+                  value={maxZoom}
+                  onChange={(e) => setMaxZoom(e.target.value)}
+                  disabled={downloadingLocal}
+                  className="w-full px-2.5 py-1.5 rounded-[6px] bg-white dark:bg-[#151515] border border-neutral-300 dark:border-[#333] text-xs"
+                />
+              </label>
+            </div>
+
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={downloadingLocal || !hasContent}
-                onClick={handleDownloadMTMap}
+                disabled={downloadingLocal || !hasContent || !validZooms}
+                onClick={handleDownloadCustomLocalTiles}
                 className="flex-1 flex items-center justify-center gap-2 py-2 px-3 rounded-[6px] text-xs font-bold bg-sky-500 hover:bg-sky-600 text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
                 {downloadingLocal ? (
                   <>
                     <Loader2 className="size-3.5 animate-spin" />
-                    <span>Exporting .mtmap…</span>
+                    <span>Generating Custom_Local_Tiles.zip…</span>
                   </>
                 ) : (
                   <>
                     <Download className="size-3.5" />
-                    <span>Export Local Map</span>
+                    <span>Download Custom_Local_Tiles.zip</span>
                   </>
                 )}
               </button>
-              <input
-                ref={reopenInputRef}
-                type="file"
-                accept=".mtmap,.zip"
-                onChange={handleReopenMTMap}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={reopening}
-                onClick={() => reopenInputRef.current?.click()}
-                className="px-3 py-2 rounded-[6px] text-xs font-semibold border border-neutral-300 dark:border-[#333] hover:bg-neutral-200 dark:hover:bg-[#282828] flex items-center gap-1.5 cursor-pointer"
-              >
-                <FolderOpen className="size-3.5" />
-                <span>{reopening ? "Opening…" : "Open .mtmap"}</span>
-              </button>
+              {downloadingLocal ? (
+                <button
+                  type="button"
+                  onClick={handleCancelExport}
+                  className="px-3 py-2 rounded-[6px] text-xs font-semibold border border-red-400/50 text-red-600 dark:text-red-400 hover:bg-red-500/10 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              ) : (
+                <>
+                  <input
+                    ref={reopenInputRef}
+                    type="file"
+                    accept=".mtmap,.zip"
+                    onChange={handleReopenPackage}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={reopening}
+                    onClick={() => reopenInputRef.current?.click()}
+                    className="px-3 py-2 rounded-[6px] text-xs font-semibold border border-neutral-300 dark:border-[#333] hover:bg-neutral-200 dark:hover:bg-[#282828] flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FolderOpen className="size-3.5" />
+                    <span>{reopening ? "Opening…" : "Open Package"}</span>
+                  </button>
+                </>
+              )}
             </div>
             {reopenMessage && (
               <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
@@ -273,7 +317,7 @@ export default function ExportProjectModal({
               </h3>
             </div>
             <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Creates a read-only shareable map link backed by a self-contained <span className="font-mono">.mtmap</span> package. Anyone with the link can view and save it offline without logging in.
+              Creates a read-only shareable map link that anyone can open online or offline without logging in.
             </p>
             {sharedLink ? (
               <div className="space-y-2">

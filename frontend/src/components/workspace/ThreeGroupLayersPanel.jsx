@@ -977,9 +977,17 @@ export default function ThreeGroupLayersPanel({
                   setContextMenu(null)
                   if (target.entryKind === "member") {
                     onDetachMember?.(target.raw)
-                  } else {
-                    await deleteGISLayer(target.id).catch(() => {})
+                    return
+                  }
+                  if (!window.confirm(`Remove layer "${target.name}" from this workspace? Uploaded files are preserved.`)) {
+                    return
+                  }
+                  try {
+                    await deleteGISLayer(target.id)
+                    notify?.(`Removed "${target.name}"`)
                     onRefreshGISLayers?.()
+                  } catch {
+                    notify?.("Failed removing layer")
                   }
                 }}
                 className="w-full px-3 py-1.5 text-left text-red-500 hover:bg-red-500/10 flex items-center gap-2 cursor-pointer"

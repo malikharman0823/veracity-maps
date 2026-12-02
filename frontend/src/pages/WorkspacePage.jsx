@@ -215,6 +215,15 @@ export default function WorkspacePage() {
   const georeferencedDatasetId = location.state?.georeferencedDatasetId
 
   useEffect(() => {
+    if (paramDatasetId || !activeDatasetId) return
+    if (workspace.error?.status === 404) {
+      pendingMemberIdsRef.current = []
+      setActiveDatasetId(null)
+      setCamera(null)
+    }
+  }, [paramDatasetId, activeDatasetId, workspace.error])
+
+  useEffect(() => {
     const controller = new AbortController()
     configurationSyncRef.current = null
     pendingMemberIdsRef.current = []
@@ -753,7 +762,7 @@ export default function WorkspacePage() {
       id || matchedExportDatasetId || matchedGisDatasetId || resolvedExportDatasetId
 
     if (!targetDatasetId) {
-      const msg = "Upload or add at least one raster or vector dataset before exporting a Viewscape ZIP."
+      const msg = "Upload or add at least one raster or vector dataset before exporting Custom Local Tiles ZIP."
       setExportError(msg)
       workspace.setError(msg)
       return
@@ -858,14 +867,22 @@ export default function WorkspacePage() {
     [id, workspace, refreshGISLayers, notifyGIS, fitMapBounds, paramDatasetId, gisMapId, navigate]
   )
 
-  function handleDetach(member) {
+  async function handleDetach(member) {
     if (!window.confirm(`Remove "${member.name}" from this workspace? Uploaded files are preserved.`)) return
-    workspace
-      .detachDataset(member.dataset_id)
-      .then(() => {
-        setRecordsRefreshKey((k) => k + 1)
-      })
-      .catch(() => undefined)
+    try {
+      await workspace.detachDataset(member.dataset_id).catch(() => undefined)
+      const matchingGisLayers = gisLayers.filter(
+        (l) => l.dataset_id === member.dataset_id || l.layer_id === member.dataset_id,
+      )
+      for (const gl of matchingGisLayers) {
+        await deleteGISLayer(gl.layer_id).catch(() => undefined)
+      }
+      await refreshGISLayers()
+      setRecordsRefreshKey((k) => k + 1)
+      notifyGIS(`Removed "${member.name}" from workspace`)
+    } catch {
+      notifyGIS("Failed removing layer from workspace")
+    }
   }
 
   const handleGeoreferenceTarget = useCallback(

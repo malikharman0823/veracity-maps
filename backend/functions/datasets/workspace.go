@@ -596,11 +596,12 @@ func (h *Handler) buildEnrichedManifest(sessionID string, project *models.MapPro
 			clean == "blueprint" || clean == "plan" || clean == "floorplan"
 	}
 
+	detachedSet := detachedMemberIDSet(cfg)
 	addedAny := false
 	if matchedBld != nil && !isGenericBld(matchedBld.Name) {
 		for _, fl := range matchedBld.Floors {
 			for _, dID := range fl.DatasetIDs {
-				if !existingMemberIDs[dID] {
+				if !existingMemberIDs[dID] && !detachedSet[dID] {
 					flDs, _ := h.repo.GetDataset(sessionID, dID)
 					if flDs == nil {
 						continue
@@ -631,7 +632,7 @@ func (h *Handler) buildEnrichedManifest(sessionID string, project *models.MapPro
 		_ = h.repo.SaveMapProject(sessionID, project)
 	}
 
-	if len(rawMembers) == 0 {
+	if len(rawMembers) == 0 && !detachedSet[primaryDataset.ID] {
 		flLevel := 0
 		flLabel := "Ground Floor"
 		var bldName string
@@ -1170,6 +1171,7 @@ func (h *Handler) AttachWorkspaceMember(w http.ResponseWriter, r *http.Request, 
 		"sort_order":             len(rawMembers),
 	}
 
+	updateDetachedMemberIDs(project.Configuration, req.DatasetID, false)
 	project.Configuration["members"] = append(rawMembers, newMember)
 	_ = h.repo.SaveMapProject(sessionID, project)
 
@@ -1253,10 +1255,50 @@ func (h *Handler) DetachWorkspaceMember(w http.ResponseWriter, r *http.Request, 
 	}
 
 	project.Configuration["members"] = remaining
+	updateDetachedMemberIDs(project.Configuration, memberID, true)
 	_ = h.repo.SaveMapProject(sessionID, project)
 
 	manifest := h.buildEnrichedManifest(sessionID, project, primaryDataset)
 	models.WriteJSON(w, http.StatusOK, manifest)
+}
+
+func detachedMemberIDSet(cfg map[string]interface{}) map[string]bool {
+	out := make(map[string]bool)
+	if cfg == nil {
+		return out
+	}
+	switch raw := cfg["detached_member_ids"].(type) {
+	case []string:
+		for _, id := range raw {
+			if id != "" {
+				out[id] = true
+			}
+		}
+	case []interface{}:
+		for _, item := range raw {
+			if id, ok := item.(string); ok && id != "" {
+				out[id] = true
+			}
+		}
+	}
+	return out
+}
+
+func updateDetachedMemberIDs(cfg map[string]interface{}, memberID string, detached bool) {
+	if cfg == nil || memberID == "" {
+		return
+	}
+	set := detachedMemberIDSet(cfg)
+	if detached {
+		set[memberID] = true
+	} else {
+		delete(set, memberID)
+	}
+	list := make([]string, 0, len(set))
+	for id := range set {
+		list = append(list, id)
+	}
+	cfg["detached_member_ids"] = list
 }
 
 func (h *Handler) PatchWorkspaceState(w http.ResponseWriter, r *http.Request, primaryDatasetID string) {

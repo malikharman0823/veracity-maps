@@ -82,8 +82,11 @@ func (rt *Router) routeStandalone(w http.ResponseWriter, r *http.Request, path s
 		rt.workspaceConfiguration(w, r)
 		return true
 	}
-	if path == "/api/export" || path == "/api/export/mtmap" {
-		rt.handleStandaloneMTMapExport(w, r)
+	if (path == "/api/export" || path == "/api/export/custom-local-tiles" || path == "/export/custom-local-tiles") && rt.localExportH != nil {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, rt.maxRequestBytes)
+		}
+		rt.localExportH.ExportCustomLocalTiles(w, r, nil, GetSessionID(r))
 		return true
 	}
 	if path == "/api/maps/open" {
@@ -96,13 +99,6 @@ func (rt *Router) routeStandalone(w http.ResponseWriter, r *http.Request, path s
 	}
 	if strings.HasPrefix(path, "/shared/") {
 		rt.handleStandaloneShared(w, r, path)
-		return true
-	}
-	if (path == "/api/export/custom-local-tiles" || path == "/export/custom-local-tiles") && rt.localExportH != nil {
-		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, rt.maxRequestBytes)
-		}
-		rt.localExportH.ExportCustomLocalTiles(w, r, nil, GetSessionID(r))
 		return true
 	}
 	clean := strings.TrimPrefix(path, "/api")

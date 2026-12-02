@@ -576,22 +576,20 @@ function safeDownloadFilename(value, fallback) {
 export async function downloadProjectExport(datasetId, projectName, exportPayload = null) {
   let response
   try {
-    if (exportPayload && (exportPayload.layer_ids || exportPayload.options || exportPayload.building_ids || exportPayload.format)) {
-      response = await client.post(
-        `/datasets/${encodeURIComponent(datasetId)}/export`,
-        { ...exportPayload, format: exportPayload.format || "custom_local_tiles", project_name: projectName },
-        {
-          responseType: "blob",
-          timeout: 10 * 60_000,
-          headers: { Accept: "application/octet-stream, application/zip, application/x-sqlite3" },
-        },
-      )
-    } else {
-      response = await client.get(
-        `/datasets/${encodeURIComponent(datasetId)}/export`,
-        { responseType: "blob", timeout: 10 * 60_000 },
-      )
+    const payload = {
+      ...(exportPayload && typeof exportPayload === "object" ? exportPayload : {}),
+      format: "custom_local_tiles",
+      project_name: projectName,
     }
+    response = await client.post(
+      `/datasets/${encodeURIComponent(datasetId)}/export`,
+      payload,
+      {
+        responseType: "blob",
+        timeout: 10 * 60_000,
+        headers: { Accept: "application/zip, application/octet-stream" },
+      },
+    )
   } catch (error) {
     if (error.response?.data instanceof Blob) {
       try {
@@ -607,23 +605,9 @@ export async function downloadProjectExport(datasetId, projectName, exportPayloa
     throw new Error("The exported file is empty or invalid.")
   }
 
-  let fallback = `${safeDownloadStem(projectName)}.zip`
-  if (exportPayload?.format === "mbtiles") {
-    fallback = `${safeDownloadStem(projectName)}.mbtiles`
-  } else if (exportPayload?.format === "base_layer" || exportPayload?.format === "basemap") {
-    fallback = "veracity-base-map.zip"
-  } else if (exportPayload?.format === "viewscape_raster") {
-    fallback = `${safeDownloadStem(projectName)}_raster_layers.zip`
-  } else if (exportPayload?.format === "viewscape_vector") {
-    fallback = `${safeDownloadStem(projectName)}_vector_layers.zip`
-  } else if (exportPayload?.format === "viewscape_base") {
-    fallback = `${safeDownloadStem(projectName)}_base_layers.zip`
-  } else if (exportPayload?.format === "viewscape_complete") {
-    fallback = `${safeDownloadStem(projectName)}_viewscape.zip`
-  }
   const filename = safeDownloadFilename(
     responseFilename(response.headers.get?.("content-disposition") || response.headers["content-disposition"]),
-    fallback,
+    "Custom_Local_Tiles.zip",
   )
   const objectUrl = URL.createObjectURL(response.data)
   try {
@@ -1803,16 +1787,21 @@ export async function updateWorkspaceRaster(workspaceId, rasterId, payload) {
   return response.data.data
 }
 
-export async function exportCustomLocalTilesZip(payload) {
-  const response = await client.post("/api/export/custom-local-tiles", payload, {
-    responseType: "blob",
-    timeout: 600_000,
-  })
+export async function exportCustomLocalTilesZip(payload = {}, { signal } = {}) {
+  const response = await client.post(
+    "/api/export/custom-local-tiles",
+    { ...payload, format: "custom_local_tiles" },
+    {
+      responseType: "blob",
+      timeout: 600_000,
+      signal,
+    },
+  )
   const disposition = response.headers?.["content-disposition"] || ""
   const match = /filename="?([^"]+)"?/i.exec(disposition)
   return {
     blob: response.data,
-    filename: match ? match[1] : "veracity_webtiles_xyz.zip",
+    filename: match ? match[1] : "Custom_Local_Tiles.zip",
   }
 }
 
@@ -1874,18 +1863,6 @@ export async function downloadTerrainJobOutput(jobId, format = "geotiff") {
     }
   )
   return response.data
-}
-
-export async function exportMTMapPackage(payload = {}) {
-  const response = await client.post("/api/export/mtmap", payload, {
-    responseType: "blob",
-  })
-  const disp = response.headers?.["content-disposition"] || ""
-  const match = disp.match(/filename="?([^"]+)"?/i)
-  return {
-    blob: response.data,
-    filename: match ? match[1] : "veracity_map.mtmap",
-  }
 }
 
 export async function openMTMapPackage(file) {

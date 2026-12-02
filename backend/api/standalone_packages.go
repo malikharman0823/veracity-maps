@@ -72,33 +72,6 @@ func (rt *Router) publishedPackagesDir() string {
 	return filepath.Join(os.TempDir(), "veracity_shared_packages")
 }
 
-func (rt *Router) handleStandaloneMTMapExport(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is allowed", nil, nil)
-		return
-	}
-	sid := GetSessionID(r)
-	if sid == "" {
-		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Workspace is missing or expired", nil, nil)
-		return
-	}
-	var req services.MTMapExportRequest
-	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
-	}
-	var gisRepo = rt.temporary.gis
-	pkgBytes, filename, err := services.ExportMTMapPackage(r.Context(), rt.repo, gisRepo, sid, req)
-	if err != nil {
-		models.WriteError(w, http.StatusBadRequest, "EXPORT_FAILED", err.Error(), nil, nil)
-		return
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.Header().Set("X-Package-Format", services.MTMapFormatID)
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(pkgBytes)
-}
-
 func (rt *Router) handleStandaloneMTMapOpen(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is allowed", nil, nil)

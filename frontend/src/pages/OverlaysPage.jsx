@@ -181,6 +181,10 @@ export default function OverlaysPage() {
   const removeFile = (file) => {
     if (!window.confirm(`Remove "${file.filename}" and all its layers from both workspaces?`)) return
     updateLayer(async () => {
+      const dependentLayers = (collection?.layers || []).filter((l) => l.dataset_id === file.id)
+      for (const l of dependentLayers) {
+        await deleteOverlay(l.layer_id).catch(() => undefined)
+      }
       await deleteDataset(file.id, { force: true })
       if (activeLayer?.dataset_id === file.id) selectLayer("")
     })

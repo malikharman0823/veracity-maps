@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"mime/multipart"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +23,7 @@ import (
 	"github.com/malikharman0823/veracity-maps/storage"
 )
 
-func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
+func TestStandaloneCustomLocalTilesExportAndPublicShare(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &config.Config{
 		WorkspaceTTL:       time.Hour,
@@ -36,38 +38,51 @@ func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
 	rt := NewStandaloneRouter(cfg, repo, sm)
 	handler := rt.BuildHandler()
 
-	// 1. Create workspace session and populate raster + GIS overlay + building + icon point
+	// 1. Create workspace session and populate real raster + GIS overlay + building + icon point
 	sess := repo.CreateSession()
 	sid := sess.ID
 
 	imgPath := filepath.Join(tmpDir, "site.png")
-	_ = os.WriteFile(imgPath, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}, 0644)
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			img.Set(x, y, color.RGBA{R: 34, G: 139, B: 34, A: 255})
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("png encode: %v", err)
+	}
+	if err := os.WriteFile(imgPath, pngBuf.Bytes(), 0644); err != nil {
+		t.Fatalf("write site.png: %v", err)
+	}
+
 	ds := &models.Dataset{
-		ID:                 "ds_mtmap_1",
+		ID:                 "ds_local_tiles_1",
 		SessionID:          sid,
 		Filename:           "site.png",
-		FileSize:           12,
+		FileSize:           int64(pngBuf.Len()),
 		StoragePath:        imgPath,
 		GeoreferenceStatus: "completed",
 		ExtractedMetadata: map[string]interface{}{
 			"crs":    "EPSG:4326",
-			"bounds": map[string]interface{}{"min_x": 75.7, "min_y": 23.1, "max_x": 75.8, "max_y": 23.2},
+			"bounds": map[string]interface{}{"min_x": 75.74, "min_y": 23.16, "max_x": 75.76, "max_y": 23.18},
 		},
 	}
 	if err := repo.InsertDataset(sid, ds); err != nil {
 		t.Fatalf("InsertDataset: %v", err)
 	}
 	_, _ = repo.CreateBuilding(sid, &models.Building{ID: "bld_1", SessionID: sid, Name: "Main Hall"})
-	_, _ = repo.CreateIconPoint(sid, &models.IconPoint{ID: "ico_1", Name: "Gate A", Longitude: 75.75, Latitude: 23.15})
+	_, _ = repo.CreateIconPoint(sid, &models.IconPoint{ID: "ico_1", Name: "Gate A", Longitude: 75.75, Latitude: 23.17})
 
 	ctx := context.Background()
 	lyr, err := rt.temporary.gis.CreateLayer(ctx, models.CreateLayerRequest{
 		MapID:        sid,
 		LayerName:    "Boundary Overlay",
 		LayerType:    "vector",
-		GeometryType: "Point",
+		GeometryType: "Polygon",
 		CRS:          "EPSG:4326",
-		Bounds:       []float64{75.72, 23.12, 75.78, 23.18},
+		Bounds:       []float64{75.745, 23.165, 75.755, 23.175},
 	})
 	if err != nil {
 		t.Fatalf("CreateLayer: %v", err)
@@ -76,57 +91,67 @@ func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
 		{
 			Request: models.CreateFeatureRequest{
 				LayerID:    lyr.LayerID,
-				Geometry:   models.GeoJSONGeometry{Type: "Point", Coordinates: json.RawMessage(`[75.75,23.15]`)},
-				Properties: map[string]interface{}{"label": "Center"},
+				Geometry:   models.GeoJSONGeometry{Type: "Polygon", Coordinates: json.RawMessage(`[[[75.745,23.165],[75.755,23.165],[75.755,23.175],[75.745,23.175],[75.745,23.165]]]`)},
+				Properties: map[string]interface{}{"label": "Zone"},
 			},
-			WKT:  `{"type":"Point","coordinates":[75.75,23.15]}`,
+			WKT:  `{"type":"Polygon","coordinates":[[[75.745,23.165],[75.755,23.165],[75.755,23.175],[75.745,23.175],[75.745,23.165]]]}`,
 			SRID: 4326,
 		},
 	})
 
-	// 2. Export .mtmap package
-	expReq := httptest.NewRequest(http.MethodPost, "/api/export", bytes.NewBufferString(`{"name":"Ujjain Offline Map"}`))
+	// 2. Reject unsupported formats with HTTP 400
+	for _, badFmt := range []string{"mbtiles", "geotiff", "png", "jpeg", "mtmap", "project_zip", "viewscape_complete"} {
+		badReq := httptest.NewRequest(http.MethodPost, "/api/export", bytes.NewBufferString(`{"format":"`+badFmt+`","project_name":"Bad"}`))
+		badReq.Header.Set("X-Session-ID", sid)
+		badRec := httptest.NewRecorder()
+		handler.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected HTTP 400 for unsupported format %q, got %d: %s", badFmt, badRec.Code, badRec.Body.String())
+		}
+	}
+
+	// Removed /api/export/mtmap endpoint must not succeed
+	mtReq := httptest.NewRequest(http.MethodPost, "/api/export/mtmap", bytes.NewBufferString(`{}`))
+	mtReq.Header.Set("X-Session-ID", sid)
+	mtRec := httptest.NewRecorder()
+	handler.ServeHTTP(mtRec, mtReq)
+	if mtRec.Code == http.StatusOK {
+		t.Fatalf("expected /api/export/mtmap to be removed, got 200")
+	}
+
+	// 3. Export Custom_Local_Tiles.zip via POST /api/export
+	expReq := httptest.NewRequest(http.MethodPost, "/api/export", bytes.NewBufferString(`{"format":"custom_local_tiles","project_name":"Ujjain Offline Map","options":{"min_zoom":15,"max_zoom":16}}`))
 	expReq.Header.Set("X-Session-ID", sid)
 	expRec := httptest.NewRecorder()
 	handler.ServeHTTP(expRec, expReq)
 	if expRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/export failed (%d): %s", expRec.Code, expRec.Body.String())
 	}
-	if gotFmt := expRec.Header().Get("X-Package-Format"); gotFmt != services.MTMapFormatID {
-		t.Fatalf("expected X-Package-Format=%s, got %q", services.MTMapFormatID, gotFmt)
+	if disp := expRec.Header().Get("Content-Disposition"); !strings.Contains(disp, "Custom_Local_Tiles.zip") {
+		t.Fatalf("expected Content-Disposition with Custom_Local_Tiles.zip, got %q", disp)
 	}
-	mtmapBytes := expRec.Body.Bytes()
-	zr, err := zip.NewReader(bytes.NewReader(mtmapBytes), int64(len(mtmapBytes)))
+	zipBytes := expRec.Body.Bytes()
+	outZip := filepath.Join(tmpDir, "Custom_Local_Tiles.zip")
+	if err := os.WriteFile(outZip, zipBytes, 0644); err != nil {
+		t.Fatalf("write outZip: %v", err)
+	}
+	valRes, valErr := services.ValidateExport(outZip, "custom_local_tiles", sid)
+	if valErr != nil || !valRes.Valid {
+		t.Fatalf("ValidateExport failed: %v", valErr)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if err != nil {
-		t.Fatalf("invalid mtmap zip: %v", err)
+		t.Fatalf("invalid zip: %v", err)
 	}
-	if len(zr.File) < 6 {
-		t.Fatalf("expected at least 6 entries in .mtmap, got %d", len(zr.File))
+	entries := make(map[string]bool)
+	for _, f := range zr.File {
+		entries[f.Name] = true
 	}
-
-	// 3. Reopen .mtmap in a brand new workspace without original datasets
-	sess2 := repo.CreateSession()
-	var bodyBuf bytes.Buffer
-	mw := multipart.NewWriter(&bodyBuf)
-	fw, _ := mw.CreateFormFile("file", "ujjain.mtmap")
-	_, _ = fw.Write(mtmapBytes)
-	_ = mw.Close()
-
-	openReq := httptest.NewRequest(http.MethodPost, "/api/maps/open", &bodyBuf)
-	openReq.Header.Set("Content-Type", mw.FormDataContentType())
-	openReq.Header.Set("X-Session-ID", sess2.ID)
-	openRec := httptest.NewRecorder()
-	handler.ServeHTTP(openRec, openReq)
-	if openRec.Code != http.StatusOK {
-		t.Fatalf("POST /api/maps/open failed (%d): %s", openRec.Code, openRec.Body.String())
-	}
-	var openParsed struct {
-		Data services.MTMapOpenResult `json:"data"`
-	}
-	_ = json.Unmarshal(openRec.Body.Bytes(), &openParsed)
-	if openParsed.Data.RestoredRasters != 1 || openParsed.Data.RestoredOverlays != 1 ||
-		openParsed.Data.RestoredBuildings != 1 || openParsed.Data.RestoredIcons != 1 {
-		t.Fatalf("unexpected reopen counts: %+v", openParsed.Data)
+	for _, reqEntry := range []string{"metadata.json", "tilemapresource.xml", "leaflet.html", "index.html"} {
+		if !entries[reqEntry] {
+			t.Fatalf("missing required root entry %q in Custom_Local_Tiles.zip", reqEntry)
+		}
 	}
 
 	// 4. Publish shareable link -> inspect -> path traversal blocked -> delete -> 404
@@ -149,7 +174,6 @@ func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
 		t.Fatalf("expected valid share id and path: %s", pubRec.Body.String())
 	}
 
-	// Public manifest GET without session or auth
 	shReq := httptest.NewRequest(http.MethodGet, pubParsed.Data.SharePath, nil)
 	shRec := httptest.NewRecorder()
 	handler.ServeHTTP(shRec, shReq)
@@ -157,7 +181,6 @@ func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
 		t.Fatalf("GET %s failed (%d): %s", pubParsed.Data.SharePath, shRec.Code, shRec.Body.String())
 	}
 
-	// Public package download
 	dlReq := httptest.NewRequest(http.MethodGet, pubParsed.Data.PackageURL, nil)
 	dlRec := httptest.NewRecorder()
 	handler.ServeHTTP(dlRec, dlReq)
@@ -165,7 +188,6 @@ func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
 		t.Fatalf("GET %s failed (%d)", pubParsed.Data.PackageURL, dlRec.Code)
 	}
 
-	// Path traversal attempt on /shared/:id/../etc/passwd must be rejected
 	travReq := httptest.NewRequest(http.MethodGet, pubParsed.Data.SharePath+"/../secret", nil)
 	travRec := httptest.NewRecorder()
 	handler.ServeHTTP(travRec, travReq)
@@ -173,7 +195,6 @@ func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
 		t.Fatalf("expected path traversal rejection, got 200")
 	}
 
-	// Delete published map -> subsequent GET returns 404
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/publish/"+pubParsed.Data.ID, nil)
 	delRec := httptest.NewRecorder()
 	handler.ServeHTTP(delRec, delReq)
@@ -186,5 +207,4 @@ func TestStandaloneMTMapExportReopenAndPublicShare(t *testing.T) {
 	if afterRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 after deleting published map, got %d", afterRec.Code)
 	}
-	_ = io.Discard
 }
