@@ -104,3 +104,109 @@ func GenerateTerrainContours(ctx context.Context, srcPath, outGPKG, outGeoJSON s
 	}
 	return &res, items, nil
 }
+
+// TerrainSlopeParams configures classified polygonized slope extraction from a validated DEM.
+type TerrainSlopeParams struct {
+	Engine               string    `json:"engine"`
+	Units                string    `json:"units"`
+	ClassificationRanges []float64 `json:"classification_ranges,omitempty"`
+	ColorRamp            []string  `json:"color_ramp,omitempty"`
+	SimplifyTolerance    float64   `json:"simplify_tolerance,omitempty"`
+	IsEstimated          bool      `json:"is_estimated"`
+}
+
+// TerrainAspectParams configures classified polygonized aspect extraction from a validated DEM.
+type TerrainAspectParams struct {
+	Engine            string  `json:"engine"`
+	SimplifyTolerance float64 `json:"simplify_tolerance,omitempty"`
+	IsEstimated       bool    `json:"is_estimated"`
+}
+
+// TerrainDerivativeVectorResult holds GeoTIFF + polygonized GeoJSON results for slope or aspect.
+type TerrainDerivativeVectorResult struct {
+	Success      bool                 `json:"success"`
+	Error        string               `json:"error,omitempty"`
+	Inspection   *DEMInspectionResult `json:"inspection,omitempty"`
+	Engine       string               `json:"engine"`
+	CRS          string               `json:"crs"`
+	Units        string               `json:"units,omitempty"`
+	FeatureCount int                  `json:"feature_count"`
+	GeoTIFFPath  string               `json:"geotiff_path"`
+	GeoJSONPath  string               `json:"geojson_path"`
+	Features     []struct {
+		Geometry   map[string]interface{} `json:"geometry"`
+		Properties map[string]interface{} `json:"properties"`
+	} `json:"features"`
+}
+
+func runTerrainDerivativeVector(ctx context.Context, op string, payload map[string]interface{}) (*TerrainDerivativeVectorResult, []OverlayFeatureItem, error) {
+	var res TerrainDerivativeVectorResult
+	if err := RunTerrainCommand(ctx, op, payload, &res); err != nil {
+		return nil, nil, err
+	}
+	if !res.Success {
+		if res.Inspection != nil && !res.Inspection.ValidDEM {
+			return nil, nil, &TerrainValidationError{
+				Code:    "INVALID_DEM_RASTER",
+				Message: res.Error,
+				Field:   "raster_dataset_id",
+			}
+		}
+		return nil, nil, fmt.Errorf("%s", res.Error)
+	}
+	items := make([]OverlayFeatureItem, 0, len(res.Features))
+	for _, f := range res.Features {
+		geomType, _ := f.Geometry["type"].(string)
+		rawCoords, _ := json.Marshal(f.Geometry["coordinates"])
+		items = append(items, OverlayFeatureItem{
+			Geometry: models.GeoJSONGeometry{
+				Type:        geomType,
+				Coordinates: rawCoords,
+			},
+			Properties: f.Properties,
+		})
+	}
+	return &res, items, nil
+}
+
+// GenerateTerrainSlope computes slope GeoTIFF and simplified polygonized GeoJSON zones from a DEM.
+func GenerateTerrainSlope(ctx context.Context, srcPath, outGeoTIFF, outGeoJSON string, params TerrainSlopeParams) (*TerrainDerivativeVectorResult, []OverlayFeatureItem, error) {
+	if params.Engine == "" {
+		params.Engine = "gdal"
+	}
+	if params.Units == "" {
+		params.Units = "degrees"
+	}
+	payload := map[string]interface{}{
+		"raster_path":         srcPath,
+		"output_geotiff_path": outGeoTIFF,
+		"output_geojson_path": outGeoJSON,
+		"engine":              params.Engine,
+		"units":               params.Units,
+		"simplify_tolerance":  params.SimplifyTolerance,
+		"is_estimated":        params.IsEstimated,
+	}
+	if len(params.ClassificationRanges) >= 2 {
+		payload["classification_ranges"] = params.ClassificationRanges
+	}
+	if len(params.ColorRamp) > 0 {
+		payload["color_ramp"] = params.ColorRamp
+	}
+	return runTerrainDerivativeVector(ctx, "slope", payload)
+}
+
+// GenerateTerrainAspect computes aspect GeoTIFF and simplified polygonized GeoJSON zones from a DEM.
+func GenerateTerrainAspect(ctx context.Context, srcPath, outGeoTIFF, outGeoJSON string, params TerrainAspectParams) (*TerrainDerivativeVectorResult, []OverlayFeatureItem, error) {
+	if params.Engine == "" {
+		params.Engine = "gdal"
+	}
+	payload := map[string]interface{}{
+		"raster_path":         srcPath,
+		"output_geotiff_path": outGeoTIFF,
+		"output_geojson_path": outGeoJSON,
+		"engine":              params.Engine,
+		"simplify_tolerance":  params.SimplifyTolerance,
+		"is_estimated":        params.IsEstimated,
+	}
+	return runTerrainDerivativeVector(ctx, "aspect", payload)
+}

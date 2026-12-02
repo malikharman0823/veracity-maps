@@ -55,28 +55,27 @@ func getTestMSSQLDB(t *testing.T) *sql.DB {
 	return sqlDB
 }
 
-func TestProductionConfigRequiresMSSQL(t *testing.T) {
-	cfg := &config.Config{Environment: "production"}
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "MSSQL_CONNECTION_STRING") {
-		t.Fatalf("expected missing MSSQL connection error, got %v", err)
+func TestProductionConfigAllowsStandaloneStartup(t *testing.T) {
+	cfg := &config.Config{Environment: "production", WorkspaceTTL: time.Hour, MaxUploadSizeBytes: 1024}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("standalone production configuration rejected: %v", err)
 	}
 }
 
 func TestConfigValidation(t *testing.T) {
 	for _, tc := range []struct {
-		name, environment, connection string
-		ttl                           time.Duration
-		wantError                     string
+		name, environment string
+		ttl               time.Duration
+		wantError         string
 	}{
-		{"development requires database", "development", " ", time.Hour, "MSSQL_CONNECTION_STRING"},
-		{"isolated tests allow no database", "test", "", time.Hour, ""},
-		{"zero TTL rejected", "test", "", 0, "WORKSPACE_TTL"},
-		{"negative TTL rejected", "production", "configured", -time.Hour, "WORKSPACE_TTL"},
-		{"production configured", "production", "configured", time.Hour, ""},
+		{"development allows no database", "development", time.Hour, ""},
+		{"isolated tests allow no database", "test", time.Hour, ""},
+		{"zero TTL rejected", "test", 0, "WORKSPACE_TTL"},
+		{"negative TTL rejected", "production", -time.Hour, "WORKSPACE_TTL"},
+		{"production configured", "production", time.Hour, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := &config.Config{Environment: tc.environment, MSSQLConnStr: tc.connection, WorkspaceTTL: tc.ttl,
-				ResendAPIKey: "test-key", ResendFrom: "maps@example.com", AppPublicURL: "https://maps.example.com"}
+			cfg := &config.Config{Environment: tc.environment, WorkspaceTTL: tc.ttl, MaxUploadSizeBytes: 1024}
 			err := cfg.Validate()
 			if tc.wantError == "" {
 				if err != nil {

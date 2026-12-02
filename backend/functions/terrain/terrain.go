@@ -222,6 +222,81 @@ func (h *Handler) RunContours(w http.ResponseWriter, r *http.Request, user *mode
 	writeTerrainSuccess(w, status, "Terrain contours job executed", job)
 }
 
+// RunSlope handles POST /api/terrain/slope
+func (h *Handler) RunSlope(w http.ResponseWriter, r *http.Request, user *models.User, sessionID string) {
+	var req SlopeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON payload", nil, nil)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeTerrainError(w, err)
+		return
+	}
+	job, err := h.svc.SubmitTerrainSlope(r.Context(), userIDFromUser(user), sessionID, models.RasterSlopeRequest{
+		MapID:                 req.MapID,
+		RasterDatasetID:       req.RasterDatasetID,
+		LayerID:               req.LayerID,
+		Mode:                  req.Mode,
+		ElevationDatasetID:    req.ElevationDatasetID,
+		InputDatasetIDs:       req.InputDatasetIDs,
+		ReferenceMinElevation: req.ReferenceMinElevation,
+		ReferenceMaxElevation: req.ReferenceMaxElevation,
+		Engine:                req.Engine,
+		Units:                 req.Units,
+		ClassificationRanges:  req.ClassificationRanges,
+		ColorRamp:             req.ColorRamp,
+		SimplifyTolerance:     req.SimplifyTolerance,
+		OutputName:            req.OutputName,
+		Sync:                  req.Sync,
+	})
+	if err != nil {
+		writeTerrainError(w, err)
+		return
+	}
+	status := http.StatusAccepted
+	if job.Status == "completed" {
+		status = http.StatusOK
+	}
+	writeTerrainSuccess(w, status, "Terrain slope job executed", job)
+}
+
+// RunAspect handles POST /api/terrain/aspect
+func (h *Handler) RunAspect(w http.ResponseWriter, r *http.Request, user *models.User, sessionID string) {
+	var req AspectRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON payload", nil, nil)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeTerrainError(w, err)
+		return
+	}
+	job, err := h.svc.SubmitTerrainAspect(r.Context(), userIDFromUser(user), sessionID, models.RasterAspectRequest{
+		MapID:                 req.MapID,
+		RasterDatasetID:       req.RasterDatasetID,
+		LayerID:               req.LayerID,
+		Mode:                  req.Mode,
+		ElevationDatasetID:    req.ElevationDatasetID,
+		InputDatasetIDs:       req.InputDatasetIDs,
+		ReferenceMinElevation: req.ReferenceMinElevation,
+		ReferenceMaxElevation: req.ReferenceMaxElevation,
+		Engine:                req.Engine,
+		SimplifyTolerance:     req.SimplifyTolerance,
+		OutputName:            req.OutputName,
+		Sync:                  req.Sync,
+	})
+	if err != nil {
+		writeTerrainError(w, err)
+		return
+	}
+	status := http.StatusAccepted
+	if job.Status == "completed" {
+		status = http.StatusOK
+	}
+	writeTerrainSuccess(w, status, "Terrain aspect job executed", job)
+}
+
 // DownloadOutput handles GET /api/terrain/jobs/:jobId/download?format=geotiff|gpkg|geojson
 func (h *Handler) DownloadOutput(w http.ResponseWriter, r *http.Request, user *models.User, jobID string) {
 	job, err := h.svc.GetProcessingJob(r.Context(), jobID, userIDFromUser(user))

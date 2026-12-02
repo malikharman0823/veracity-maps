@@ -139,3 +139,59 @@ func (r *ContoursRequest) Validate() error {
 	}
 	return nil
 }
+
+type SlopeRequest struct {
+	MapID                 string    `json:"map_id"`
+	RasterDatasetID       string    `json:"raster_dataset_id"`
+	LayerID               string    `json:"layer_id,omitempty"`
+	Mode                  string    `json:"mode,omitempty"`
+	ElevationDatasetID    string    `json:"elevation_dataset_id,omitempty"`
+	InputDatasetIDs       []string  `json:"input_dataset_ids,omitempty"`
+	ReferenceMinElevation *float64  `json:"reference_min_elevation,omitempty"`
+	ReferenceMaxElevation *float64  `json:"reference_max_elevation,omitempty"`
+	Engine                string    `json:"engine,omitempty"`
+	Units                 string    `json:"units,omitempty"`
+	ClassificationRanges  []float64 `json:"classification_ranges,omitempty"`
+	ColorRamp             []string  `json:"color_ramp,omitempty"`
+	SimplifyTolerance     float64   `json:"simplify_tolerance,omitempty"`
+	OutputName            string    `json:"output_name,omitempty"`
+	Sync                  bool      `json:"sync,omitempty"`
+}
+
+func (r *SlopeRequest) Validate() error {
+	if strings.TrimSpace(r.RasterDatasetID) == "" && strings.TrimSpace(r.LayerID) == "" {
+		return models.NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id or layer_id is required", "raster_dataset_id")
+	}
+	if r.Engine == "" {
+		r.Engine = "gdal"
+	}
+	if r.Units == "" {
+		r.Units = "degrees"
+	}
+	return nil
+}
+
+type AspectRequest struct {
+	MapID                 string   `json:"map_id"`
+	RasterDatasetID       string   `json:"raster_dataset_id"`
+	LayerID               string   `json:"layer_id,omitempty"`
+	Mode                  string   `json:"mode,omitempty"`
+	ElevationDatasetID    string   `json:"elevation_dataset_id,omitempty"`
+	InputDatasetIDs       []string `json:"input_dataset_ids,omitempty"`
+	ReferenceMinElevation *float64 `json:"reference_min_elevation,omitempty"`
+	ReferenceMaxElevation *float64 `json:"reference_max_elevation,omitempty"`
+	Engine                string   `json:"engine,omitempty"`
+	SimplifyTolerance     float64  `json:"simplify_tolerance,omitempty"`
+	OutputName            string   `json:"output_name,omitempty"`
+	Sync                  bool     `json:"sync,omitempty"`
+}
+
+func (r *AspectRequest) Validate() error {
+	if strings.TrimSpace(r.RasterDatasetID) == "" && strings.TrimSpace(r.LayerID) == "" {
+		return models.NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id or layer_id is required", "raster_dataset_id")
+	}
+	if r.Engine == "" {
+		r.Engine = "gdal"
+	}
+	return nil
+}

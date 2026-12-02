@@ -5,24 +5,17 @@ import {
   Loader2,
   AlertCircle,
   Bookmark,
-  Share2,
   LogOut,
   ChevronRight,
   RefreshCw,
 } from "lucide-react"
 import ThemeToggle from "../ThemeToggle"
-import { SidebarTrigger } from "@/components/ui/sidebar"
 import { DEFAULT_SHORTCUTS, formatShortcutForOS } from "../../lib/shortcutRegistry"
 
 export default function WorkspaceMenuBar({
   workspaceName = "Workspace",
-  revisionNumber,
-  lockHeld = false,
-  isLockedByOther = false,
-  lockHolderName = "",
   saveState = "saved",
   onRetrySave,
-  user,
   layout,
   canUndo = false,
   canRedo = false,
@@ -32,13 +25,12 @@ export default function WorkspaceMenuBar({
   mapViewPrefs = {},
   shortcuts = DEFAULT_SHORTCUTS,
   // Actions
-  onSave,
-  onSaveAs,
   onOpenProperties,
+  onRename,
   onExport,
   onReopen,
-  onShare,
   onCloseWorkspace,
+  onClearWorkspace,
   onUndo,
   onRedo,
   onSelectTool,
@@ -106,14 +98,13 @@ export default function WorkspaceMenuBar({
       id: "project",
       label: "Project",
       items: [
-        { label: "Save Workspace", action: () => run(onSave), disabled: isLockedByOther },
-        { label: "Save As…", action: () => run(onSaveAs), disabled: isLockedByOther },
-        { type: "sep" },
+        { label: "Rename Workspace", action: () => run(onRename) },
         { label: "Workspace Properties", action: () => run(onOpenProperties) },
-        { label: "Export Workspace…", action: () => run(onExport) },
+        { label: "Export Local Map…", action: () => run(onExport) },
         { label: "Reopen Project Package…", action: () => run(onReopen) },
         { type: "sep" },
         { label: "Close Workspace", action: () => run(onCloseWorkspace) },
+        { label: "Clear Temporary Workspace", action: () => run(onClearWorkspace), danger: true },
       ],
     },
     {
@@ -241,7 +232,6 @@ export default function WorkspaceMenuBar({
       {/* Row 1: Compact Desktop Title Strip */}
       <div className="h-9 px-2.5 flex items-center justify-between gap-2 border-b border-neutral-200 dark:border-[#2a2a2a] bg-white dark:bg-[#1a1a1a]">
         <div className="flex items-center gap-2 min-w-0">
-          <SidebarTrigger className="size-7 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-[#2a2a2a] rounded-[4px]" />
           <div className="w-5 h-5 rounded-[4px] bg-[#3ecf8e] text-[#141414] font-extrabold text-[11px] flex items-center justify-center shrink-0">
             V
           </div>
@@ -252,28 +242,6 @@ export default function WorkspaceMenuBar({
           <h1 className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
             {workspaceName}
           </h1>
-          {revisionNumber && (
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-[#3ecf8e]/12 text-[#24b47e] dark:text-[#3ecf8e] border border-[#3ecf8e]/25 shrink-0">
-              v{revisionNumber}
-            </span>
-          )}
-          {lockHeld && (
-            <span
-              className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0"
-              title="Exclusive Editing Lock Active"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              Editing
-            </span>
-          )}
-          {isLockedByOther && (
-            <span
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25 shrink-0"
-              title={`Locked by ${lockHolderName}`}
-            >
-              Read-Only ({lockHolderName})
-            </span>
-          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -285,7 +253,7 @@ export default function WorkspaceMenuBar({
             ) : (
               <Check className="size-3 text-[#3ecf8e]" />
             )}
-            <span>{saveState === "saving" ? "Saving…" : saveState === "failed" ? "Save failed" : "Saved"}</span>
+            <span>{saveState === "saving" ? "Saving…" : saveState === "failed" ? "Save failed" : "Temporary workspace"}</span>
             {saveState === "failed" && (
               <button
                 type="button"
@@ -299,43 +267,21 @@ export default function WorkspaceMenuBar({
 
           <button
             type="button"
-            onClick={onSave}
-            disabled={isLockedByOther}
+            onClick={onExport}
             className="h-6 px-2.5 rounded-[4px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#141414] text-[11px] font-bold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-            title="Save Workspace"
+            title="Export Local Map"
           >
             <Bookmark className="size-3" />
-            <span>Save</span>
+            <span>Export Local Map</span>
           </button>
-
-          {onShare && (
-            <button
-              type="button"
-              onClick={onShare}
-              className="h-6 px-2 rounded-[4px] border border-neutral-200 dark:border-[#323232] bg-neutral-50 dark:bg-[#252525] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#303030] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-              title="Share Workspace"
-            >
-              <Share2 className="size-3 text-[#3ecf8e]" />
-              <span className="hidden sm:inline">Share</span>
-            </button>
-          )}
 
           <ThemeToggle />
 
           <div className="h-3.5 w-px bg-neutral-200 dark:bg-[#323232] mx-0.5" />
 
-          <div
-            className="hidden md:flex items-center gap-1.5 px-1.5 text-[11px] text-neutral-600 dark:text-neutral-300"
-            title={user?.email || user?.name || "Signed-in user"}
-          >
-            <span className="size-5 rounded-full bg-neutral-200 dark:bg-[#303030] text-[10px] font-bold flex items-center justify-center">
-              {(user?.name || user?.email || "U")[0].toUpperCase()}
-            </span>
-            <span className="max-w-[110px] truncate">{user?.name || user?.email}</span>
-          </div>
 
           <Link
-            to="/dashboard"
+            to="/imports"
             onClick={(e) => {
               if (onCloseWorkspace) {
                 e.preventDefault()
@@ -343,7 +289,7 @@ export default function WorkspaceMenuBar({
               }
             }}
             className="h-6 px-2 rounded-[4px] border border-neutral-200 dark:border-[#323232] bg-neutral-50 dark:bg-[#252525] text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-[#303030] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-            title="Exit Workspace and return to Dashboard"
+            title="Open Imports"
           >
             <LogOut className="size-3" />
             <span className="hidden sm:inline">Exit</span>

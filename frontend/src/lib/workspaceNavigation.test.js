@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { safeWorkspaceReturn } from "./workspaceNavigation.js"
+import { resolveActiveWorkspaceDataset, safeWorkspaceReturn } from "./workspaceNavigation.js"
 
 test("accepts a local dataset workspace return", () => {
   assert.equal(
@@ -10,10 +10,10 @@ test("accepts a local dataset workspace return", () => {
   )
 })
 
-test("accepts a map studio edit return", () => {
+test("accepts the standalone editor with its view query", () => {
   assert.equal(
-    safeWorkspaceReturn("/maps/map_123/edit?datasetId=ds_1&view=map", "ds_1"),
-    "/maps/map_123/edit?datasetId=ds_1&view=map",
+    safeWorkspaceReturn("/?view=map", "ds_1"),
+    "/?view=map",
   )
 })
 
@@ -22,4 +22,15 @@ test("rejects external and unrelated returns", () => {
   assert.equal(safeWorkspaceReturn("https://example.com/datasets/x/workspace", "secondary"), fallback)
   assert.equal(safeWorkspaceReturn("//example.com/datasets/x/workspace", "secondary"), fallback)
   assert.equal(safeWorkspaceReturn("/settings", "secondary"), fallback)
+  assert.equal(safeWorkspaceReturn("/maps/map_123/edit", "secondary"), fallback)
+})
+
+test("the root editor activates the georeferenced dataset before the previous primary", () => {
+  assert.equal(resolveActiveWorkspaceDataset(undefined, "ds_new", "ds_old"), "ds_new")
+  assert.equal(resolveActiveWorkspaceDataset(undefined, undefined, "ds_old"), "ds_old")
+  assert.equal(resolveActiveWorkspaceDataset(undefined, undefined, ""), null)
+})
+
+test("an explicit dataset workspace retains its primary after georeferencing a member", () => {
+  assert.equal(resolveActiveWorkspaceDataset("ds_primary", "ds_member", "ds_old"), "ds_primary")
 })

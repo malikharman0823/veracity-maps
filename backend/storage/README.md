@@ -1,3 +1,11 @@
+# Isolated run storage
+
+`NewTemporaryStorageManager(baseDir)` returns a manager and cleanup function. All paths belong to the newly created `run-*` directory. Cleanup uses `SafeRemoveAll` and preserves pre-existing files outside that run. The application does not call session disk hydration. Forced termination and abandoned-run cleanup remain to be handled.
+
+See `AUDIT_REPORT.md` and `FINAL_QA_REPORT.md` at the repository root for current status.
+
+---
+
 # Package: `storage`
 
 Located in [`backend/storage/`](file:///c:/Users/harma/OneDrive/Desktop/veracity-maps/backend/storage)

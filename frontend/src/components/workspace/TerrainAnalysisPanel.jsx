@@ -16,13 +16,15 @@ import {
   recommendTerrainParameters,
   runTerrainHillshade,
   runTerrainContours,
+  runTerrainSlope,
+  runTerrainAspect,
   downloadTerrainJobOutput,
   getProcessingJob,
   readableApiError,
 } from "../../api"
 
 export default function TerrainAnalysisPanel({
-  mode = "hillshade", // "hillshade" | "contours"
+  mode = "hillshade", // "hillshade" | "contours" | "slope" | "aspect"
   mapId,
   layers = [],
   datasets = [],
@@ -30,6 +32,10 @@ export default function TerrainAnalysisPanel({
   notify,
 }) {
   const isHillshade = mode === "hillshade"
+  const isContours = mode === "contours"
+  const isSlope = mode === "slope"
+  const isAspect = mode === "aspect"
+  const [slopeUnits, setSlopeUnits] = useState("degrees")
   const [engines, setEngines] = useState(null)
 
   // Unified Map Layer selection (PNG, JPG, JPEG, GeoTIFF from Map Layers panel)
@@ -234,7 +240,18 @@ export default function TerrainAnalysisPanel({
           contrast: Number(contrast) || 1.0,
           transparent_nodata: transparentNoData,
         })
-      } else {
+      } else if (isSlope) {
+        job = await runTerrainSlope({
+          ...basePayload,
+          units: slopeUnits,
+          sync: true,
+        })
+      } else if (isAspect) {
+        job = await runTerrainAspect({
+          ...basePayload,
+          sync: true,
+        })
+      } else if (isContours) {
         const cPayload = {
           ...basePayload,
           interval: Number(interval) || 5,

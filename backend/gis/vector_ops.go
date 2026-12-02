@@ -2,6 +2,7 @@ package gis
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -1799,9 +1800,20 @@ func TransformGeometryCRS(geom models.GeoJSONGeometry, sourceCRS, targetCRS stri
 
 // InspectVectorDatasetFile inspects a GeoPackage, Shapefile, GeoJSON, KML, OSM, ZIP, or DXF file using GDAL/OGR (vector_tool.py).
 func InspectVectorDatasetFile(filePath string) ([]models.DatasetLayerInfo, string, error) {
+	return inspectVectorDatasetFile(filePath, "inspect")
+}
+
+func InspectOverlayDatasetFile(filePath string) ([]models.DatasetLayerInfo, string, error) {
+	return inspectVectorDatasetFile(filePath, "inspect_overlay")
+}
+
+var ErrOverlayBridgeUnavailable = errors.New("GDAL vector inspection is unavailable")
+
+func inspectVectorDatasetFile(filePath, action string) ([]models.DatasetLayerInfo, string, error) {
 	var res struct {
 		Success bool   `json:"success"`
 		Driver  string `json:"driver"`
+		Code    string `json:"code"`
 		Error   string `json:"error"`
 		Layers  []struct {
 			LayerName    string                   `json:"layer_name"`
@@ -1815,10 +1827,16 @@ func InspectVectorDatasetFile(filePath string) ([]models.DatasetLayerInfo, strin
 		} `json:"layers"`
 	}
 
-	if err := RunPythonJSON(30*time.Second, "vector_tool.py", []string{"inspect", filePath}, &res); err != nil {
+	if err := RunPythonJSON(30*time.Second, "vector_tool.py", []string{action, filePath}, &res); err != nil {
+		if action == "inspect_overlay" {
+			return nil, "", fmt.Errorf("%w: %v", ErrOverlayBridgeUnavailable, err)
+		}
 		return nil, "", err
 	}
 	if !res.Success {
+		if res.Code == "BRIDGE_UNAVAILABLE" {
+			return nil, "", ErrOverlayBridgeUnavailable
+		}
 		return nil, "", fmt.Errorf("%s", res.Error)
 	}
 

@@ -28,17 +28,18 @@ var (
 )
 
 type Session struct {
-	ID            string
-	CreatedAt     time.Time
-	LastActiveAt  time.Time
-	Datasets      map[string]*models.Dataset
-	ControlPoints map[string][]*models.ControlPoint // datasetID -> control points
-	Layers        map[string][]*models.Layer        // datasetID -> layers
-	MapProjects   map[string]*models.MapProject     // datasetID -> project
-	MapConfig     map[string]interface{}
-	SavedConfigs  map[string]*models.SavedConfig // configID -> saved config
-	IconPoints    map[string]*models.IconPoint   // pointID -> icon point
-	Buildings     map[string]*models.Building    // buildingID -> building
+	ID                string
+	CreatedAt         time.Time
+	LastActiveAt      time.Time
+	Datasets          map[string]*models.Dataset
+	ControlPoints     map[string][]*models.ControlPoint // datasetID -> control points
+	Layers            map[string][]*models.Layer        // datasetID -> layers
+	MapProjects       map[string]*models.MapProject     // datasetID -> project
+	MapConfig         map[string]interface{}
+	SavedConfigs      map[string]*models.SavedConfig // configID -> saved config
+	IconPoints        map[string]*models.IconPoint   // pointID -> icon point
+	Buildings         map[string]*models.Building    // buildingID -> building
+	deletedDatasetIDs map[string]bool
 }
 
 type SessionRepository struct {
@@ -691,10 +692,15 @@ func (r *SessionRepository) DeleteDataset(sessionID, datasetID string) error {
 	if _, exists := sess.Datasets[datasetID]; !exists {
 		return ErrDatasetNotFound
 	}
+	if sess.deletedDatasetIDs == nil {
+		sess.deletedDatasetIDs = make(map[string]bool)
+	}
+	sess.deletedDatasetIDs[datasetID] = true
 	delete(sess.Datasets, datasetID)
 	delete(sess.ControlPoints, datasetID)
 	delete(sess.Layers, datasetID)
 	delete(sess.MapProjects, datasetID)
+	pruneWorkspaceDataset(sess.MapConfig, datasetID)
 	sess.LastActiveAt = time.Now()
 	return nil
 }

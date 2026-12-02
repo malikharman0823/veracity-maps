@@ -41,7 +41,7 @@ func (s *ProcessingService) resolveDEMSourcePath(datasetID string) string {
 }
 
 // resolveTerrainInput resolves a Map Layer (layer_id and/or raster_dataset_id) plus optional associated DEM.
-func (s *ProcessingService) resolveTerrainInput(ctx context.Context, userID, mapID, layerID, datasetID, elevDatasetID string) resolvedTerrainSource {
+func (s *ProcessingService) resolveTerrainInput(ctx context.Context, _, mapID, layerID, datasetID, elevDatasetID string) resolvedTerrainSource {
 	res := resolvedTerrainSource{
 		DatasetID: strings.TrimSpace(datasetID),
 		LayerID:   strings.TrimSpace(layerID),
@@ -161,4 +161,160 @@ func (s *ProcessingService) RecommendTerrainParameters(ctx context.Context, rast
 func isGeoTIFFRasterPath(p string) bool {
 	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(p)))
 	return ext == ".tif" || ext == ".tiff"
+}
+
+func (s *ProcessingService) submitTerrainDerivativeVector(
+	ctx context.Context,
+	userID, sessionID, jobType, defaultName string,
+	mapID, layerID, rasterDatasetID, mode, elevDatasetID string,
+	inputDSIDs []string,
+	refMin, refMax *float64,
+	outName string,
+	sync bool,
+	params map[string]interface{},
+	runner func(wCtx context.Context, demPath, outGeoTIFF, outGeoJSON string, isEstimated bool) (*gis.TerrainDerivativeVectorResult, []gis.OverlayFeatureItem, error),
+) (*models.ProcessingJob, error) {
+	resolved := s.resolveTerrainInput(ctx, userID, mapID, layerID, rasterDatasetID, elevDatasetID)
+	srcPath := resolved.SrcPath
+	if strings.TrimSpace(srcPath) == "" {
+		return nil, models.ErrNotFound
+	}
+	m := strings.ToLower(strings.TrimSpace(mode))
+	useReconstruction := m == "ai_assisted" || m == "multi_image" || m == "auto" || m == "accurate"
+	if !useReconstruction {
+		insp, err := gis.InspectDEMRaster(ctx, srcPath)
+		if err != nil {
+			return nil, err
+		}
+		if insp == nil || insp.Inspection == nil || !insp.Inspection.ValidDEM {
+			msg := "Raster is not a valid elevation DEM"
+			if insp != nil && insp.Inspection != nil && insp.Inspection.Error != "" {
+				msg = insp.Inspection.Error
+			}
+			return nil, &gis.TerrainValidationError{
+				Code:    "INVALID_DEM_RASTER",
+				Message: msg,
+				Field:   "raster_dataset_id",
+			}
+		}
+	}
+
+	job, err := s.CreateProcessingJob(ctx, userID, mapID, "", jobType, params, []models.ProcessingJobInput{{DatasetID: resolved.DatasetID, LayerID: resolved.LayerID, InputRole: "raster"}})
+	if err != nil {
+		return nil, err
+	}
+	outName = strings.TrimSpace(outName)
+	if outName == "" {
+		outName = defaultName
+	}
+
+	return s.QueueProcessingJob(ctx, job, userID, sessionID, sync, func(wCtx context.Context, j *models.ProcessingJob) (map[string]interface{}, error) {
+		jobDir := filepath.Join(s.tempDir, "jobs", j.JobID)
+		_ = os.MkdirAll(jobDir, 0755)
+		demPath := srcPath
+		isEst := false
+		if useReconstruction {
+			var imgPaths []string
+			for _, id := range inputDSIDs {
+				if p := s.resolveDEMSourcePath(id); p != "" {
+					imgPaths = append(imgPaths, p)
+				}
+			}
+			reconDEMPath := filepath.Join(jobDir, "reconstructed_dem.tif")
+			rRes, rErr := gis.ReconstructTerrainSurface(wCtx, gis.TerrainReconstructParams{
+				RasterPath:            srcPath,
+				OutputDEMPath:         reconDEMPath,
+				Mode:                  mode,
+				Bounds:                resolved.Bounds,
+				CRS:                   resolved.CRS,
+				ElevationDatasetPath:  resolved.AssocDEMPath,
+				InputImagePaths:       imgPaths,
+				ReferenceMinElevation: refMin,
+				ReferenceMaxElevation: refMax,
+			})
+			if rErr != nil {
+				return nil, rErr
+			}
+			demPath = rRes.DEMPath
+			isEst = rRes.IsEstimated
+		}
+		stem := strings.TrimPrefix(jobType, "terrain_")
+		outGeoTIFF := filepath.Join(jobDir, stem+".tif")
+		outGeoJSON := filepath.Join(jobDir, stem+".geojson")
+		res, features, err := runner(wCtx, demPath, outGeoTIFF, outGeoJSON, isEst)
+		if err != nil {
+			return nil, err
+		}
+		outLayer, err := s.saveVectorOutputLayer(wCtx, j.JobID, userID, mapID, outName, "Polygon", "EPSG:4326", features)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{
+			"output_layer_id":   outLayer.LayerID,
+			"output_layer_name": outLayer.LayerName,
+			"source_dataset_id": resolved.DatasetID,
+			"source_layer_id":   resolved.LayerID,
+			"engine":            res.Engine,
+			"crs":               res.CRS,
+			"units":             res.Units,
+			"is_estimated":      isEst,
+			"feature_count":     len(features),
+			"geotiff_path":      res.GeoTIFFPath,
+			"geojson_path":      res.GeoJSONPath,
+		}, nil
+	})
+}
+
+// SubmitTerrainSlope computes classified polygonized slope GeoJSON & GeoTIFF from a DEM.
+func (s *ProcessingService) SubmitTerrainSlope(ctx context.Context, userID, sessionID string, req models.RasterSlopeRequest) (*models.ProcessingJob, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return s.submitTerrainDerivativeVector(
+		ctx, userID, sessionID, "terrain_slope", "Terrain Slope",
+		req.MapID, req.LayerID, req.RasterDatasetID, req.Mode, req.ElevationDatasetID,
+		req.InputDatasetIDs, req.ReferenceMinElevation, req.ReferenceMaxElevation,
+		req.OutputName, req.Sync,
+		map[string]interface{}{
+			"raster_dataset_id": req.RasterDatasetID,
+			"layer_id":          req.LayerID,
+			"engine":            req.Engine,
+			"units":             req.Units,
+		},
+		func(wCtx context.Context, demPath, outGeoTIFF, outGeoJSON string, isEst bool) (*gis.TerrainDerivativeVectorResult, []gis.OverlayFeatureItem, error) {
+			return gis.GenerateTerrainSlope(wCtx, demPath, outGeoTIFF, outGeoJSON, gis.TerrainSlopeParams{
+				Engine:               req.Engine,
+				Units:                req.Units,
+				ClassificationRanges: req.ClassificationRanges,
+				ColorRamp:            req.ColorRamp,
+				SimplifyTolerance:    req.SimplifyTolerance,
+				IsEstimated:          isEst,
+			})
+		},
+	)
+}
+
+// SubmitTerrainAspect computes classified polygonized aspect GeoJSON & GeoTIFF from a DEM.
+func (s *ProcessingService) SubmitTerrainAspect(ctx context.Context, userID, sessionID string, req models.RasterAspectRequest) (*models.ProcessingJob, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	return s.submitTerrainDerivativeVector(
+		ctx, userID, sessionID, "terrain_aspect", "Terrain Aspect",
+		req.MapID, req.LayerID, req.RasterDatasetID, req.Mode, req.ElevationDatasetID,
+		req.InputDatasetIDs, req.ReferenceMinElevation, req.ReferenceMaxElevation,
+		req.OutputName, req.Sync,
+		map[string]interface{}{
+			"raster_dataset_id": req.RasterDatasetID,
+			"layer_id":          req.LayerID,
+			"engine":            req.Engine,
+		},
+		func(wCtx context.Context, demPath, outGeoTIFF, outGeoJSON string, isEst bool) (*gis.TerrainDerivativeVectorResult, []gis.OverlayFeatureItem, error) {
+			return gis.GenerateTerrainAspect(wCtx, demPath, outGeoTIFF, outGeoJSON, gis.TerrainAspectParams{
+				Engine:            req.Engine,
+				SimplifyTolerance: req.SimplifyTolerance,
+				IsEstimated:       isEst,
+			})
+		},
+	)
 }

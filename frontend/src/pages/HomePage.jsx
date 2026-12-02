@@ -7,8 +7,6 @@ import {
   importProjectFolder,
   importDatasetZip,
   uploadDataset,
-  listMaps,
-  deleteMap,
   ensureActiveSession,
 } from "../api"
 import UploadBox, { ACCEPTED_FORMATS } from "../components/UploadBox"
@@ -41,17 +39,11 @@ import {
   X,
   AlertCircle,
   Layers,
-  Bookmark,
-  Trash2,
-  ArrowUpRight,
 } from "lucide-react"
 import { loadSessionResources } from "../lib/sessionLoading"
-import { canDeleteSavedMap, resolveSavedMaps } from "../lib/savedMaps"
-import { useAuth } from "../context/AuthContext"
 
 export default function HomePage() {
   const navigate = useNavigate()
-  const { user } = useAuth()
   const replacementInputRef = useRef(null)
 
   // Upload state
@@ -68,9 +60,6 @@ export default function HomePage() {
   // Session dataset catalog state
   const [datasets, setDatasets] = useState([])
   const [loading, setLoading] = useState(true)
-  const [savedMaps, setSavedMaps] = useState([])
-  const [mapToDelete, setMapToDelete] = useState(null)
-  const [deletingMap, setDeletingMap] = useState(false)
   const [importing, setImporting] = useState(false)
   const [datasetToDelete, setDatasetToDelete] = useState(null)
   const [deleting, setDeleting] = useState(false)
@@ -89,36 +78,14 @@ export default function HomePage() {
       .finally(() => setLoading(false))
   }
 
-  const loadSavedMaps = () => {
-    return listMaps()
-      .then((data) => setSavedMaps(resolveSavedMaps(data)))
-      .catch((err) => {
-        console.warn("Unable to load saved maps:", err)
-      })
-  }
-
   useEffect(() => {
     loadSessionResources({
       ensureSession: ensureActiveSession,
-      loadResources: [loadDatasets, loadSavedMaps],
+      loadResources: [loadDatasets],
     }).catch((err) => {
-      console.warn("Unable to initialize the session dashboard:", err)
+      console.warn("Unable to initialize temporary imports:", err)
     })
   }, [])
-
-  async function handleDeleteMap(mapItem) {
-    if (!mapItem || deletingMap) return
-    setDeletingMap(true)
-    try {
-      await deleteMap(mapItem.id)
-      setSavedMaps((prev) => prev.filter((item) => item.id !== mapItem.id))
-      setMapToDelete(null)
-    } catch (err) {
-      console.error("Failed to delete saved map:", err)
-    } finally {
-      setDeletingMap(false)
-    }
-  }
 
   function selectFile(nextFile) {
     const lowerName = String(nextFile?.name || "").toLowerCase()
@@ -384,81 +351,6 @@ export default function HomePage() {
             </div>
           </div>
 
-          {/* Persistent saved maps (if any exist) */}
-          {savedMaps.length > 0 && (
-            <div className="pt-8 border-t border-neutral-200 dark:border-[#2e2e2e] space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Bookmark className="size-4 text-[#24b47e] dark:text-[#3ecf8e]" />
-                  <h2 className="text-sm font-semibold tracking-tight text-neutral-900 dark:text-white">
-                    Saved Maps ({savedMaps.length})
-                  </h2>
-                </div>
-                <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                  Reopen your saved map layouts, camera views, and floor layers
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {savedMaps.map((cfg) => (
-                  <div
-                    key={cfg.id}
-                    className="group relative bg-white dark:bg-[#202020] border border-neutral-200 dark:border-[#2e2e2e] hover:border-[#3ecf8e] dark:hover:border-[#3ecf8e] rounded-[12px] p-4 shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2 mb-2">
-                        <div className="flex items-center gap-2">
-                          <div className="size-7 rounded-[6px] bg-[#3ecf8e]/10 text-[#24b47e] dark:text-[#3ecf8e] flex items-center justify-center shrink-0 border border-[#3ecf8e]/30">
-                            <Bookmark className="size-3.5" />
-                          </div>
-                          <div>
-                            <h3 className="text-xs font-semibold text-neutral-900 dark:text-white line-clamp-1" title={cfg.name}>
-                              {cfg.name}
-                            </h3>
-                            <span className="text-[10px] text-neutral-500 dark:text-neutral-400">
-                              {cfg.asset_count || 0} asset(s) attached
-                            </span>
-                          </div>
-                        </div>
-                        {canDeleteSavedMap(cfg, user) && (
-                          <button
-                            type="button"
-                            onClick={() => setMapToDelete(cfg)}
-                            className="size-7 rounded-[4px] text-neutral-400 hover:text-red-500 hover:bg-red-500/10 flex items-center justify-center transition-colors opacity-0 group-hover:opacity-100 cursor-pointer"
-                            title="Delete saved map"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="mt-2 py-2 px-2.5 rounded-[6px] bg-neutral-50 dark:bg-[#171717] border border-neutral-200 dark:border-[#2e2e2e] text-[11px] text-neutral-500 dark:text-neutral-400 space-y-1">
-                        <div className="flex justify-between items-center">
-                          <span>Revision:</span>
-                          <span className="font-mono text-neutral-800 dark:text-neutral-200 text-[10px]">{cfg.revision_number || 1}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mt-4 pt-3 border-t border-neutral-200 dark:border-[#2e2e2e] flex items-center justify-between">
-                      <span className="text-[10px] text-neutral-500 dark:text-neutral-400">
-                        {cfg.created_at ? new Date(cfg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Recent"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => navigate(`/maps/${cfg.id}/edit?view=map`)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                      >
-                        <span>Open Map</span>
-                        <ArrowUpRight className="size-3" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {/* Active Datasets in this Session (if any exist) */}
           {datasets.length > 0 && (
             <div className="pt-8 border-t border-neutral-200 dark:border-[#2e2e2e] space-y-4">
@@ -595,49 +487,6 @@ export default function HomePage() {
                 <span>
                   {deleteConflictCount > 0 ? "Force Delete Anyway" : "Delete Permanently"}
                 </span>
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* Delete Saved Map Confirmation Dialog */}
-      <AlertDialog
-		open={Boolean(mapToDelete)}
-		onOpenChange={(open) => !open && setMapToDelete(null)}
-      >
-        <AlertDialogContent className="rounded-[12px] bg-white dark:bg-[#202020] border border-neutral-200 dark:border-[#2e2e2e] text-neutral-900 dark:text-white shadow-xl max-w-md">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-base font-semibold text-neutral-900 dark:text-white">
-			  Delete Saved Map?
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-xs text-neutral-500 dark:text-neutral-400 mt-1.5">
-              Are you sure you want to remove{" "}
-              <strong className="text-neutral-900 dark:text-white">
-				{mapToDelete?.name}
-              </strong>
-              ? This removes its persistent revision history. Temporary session datasets are unaffected.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="mt-4 gap-2">
-            <AlertDialogCancel
-			disabled={deletingMap}
-              className="rounded-[6px] border-neutral-300 dark:border-[#2e2e2e] bg-white dark:bg-[#202020] hover:bg-neutral-100 dark:hover:bg-[#282828] text-xs text-neutral-700 dark:text-neutral-300"
-            >
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction
-			onClick={() => handleDeleteMap(mapToDelete)}
-			disabled={deletingMap}
-              className="rounded-[6px] bg-red-600 hover:bg-red-500 text-white text-xs font-medium cursor-pointer"
-            >
-			  {deletingMap ? (
-                <>
-                  <Loader2 className="size-3.5 mr-1.5 animate-spin" />
-                  <span>Deleting…</span>
-                </>
-              ) : (
-                <span>Delete Map</span>
               )}
             </AlertDialogAction>
           </AlertDialogFooter>

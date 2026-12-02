@@ -249,6 +249,7 @@ func (s *PublishService) PublishMap(
 			}
 		}
 	}
+	gisLayers = visibleMainMapLayers(gisLayers)
 	sort.Slice(gisLayers, func(i, j int) bool {
 		return gisLayers[i].DisplayOrder < gisLayers[j].DisplayOrder
 	})
@@ -571,6 +572,45 @@ func (s *PublishService) PublishMap(
 			} else if len(vectorFilter) == 0 && len(genericFilter) > 0 && !genericFilter[gl.LayerID] && !genericFilter[gl.DatasetID] {
 				continue
 			}
+			if gl.IsOverlayWorkspaceLayer() {
+				if gl.MapID != sessionID || !gl.IsVisible {
+					continue
+				}
+				features, err := s.gisSvc.GetGISRepo().GetFeatures(ctx, gl.LayerID, nil)
+				if err != nil {
+					return nil, err
+				}
+				geojson := make([]map[string]interface{}, 0, len(features))
+				var bounds []float64
+				for _, feature := range features {
+					geojson = append(geojson, feature.ToGeoJSONFeature())
+					if len(feature.BBox) == 4 {
+						if bounds == nil {
+							bounds = append([]float64(nil), feature.BBox...)
+						} else {
+							bounds[0] = math.Min(bounds[0], feature.BBox[0])
+							bounds[1] = math.Min(bounds[1], feature.BBox[1])
+							bounds[2] = math.Max(bounds[2], feature.BBox[2])
+							bounds[3] = math.Max(bounds[3], feature.BBox[3])
+						}
+					}
+				}
+				if bounds == nil {
+					bounds = gl.Bounds
+				}
+				raw, err := json.Marshal(map[string]interface{}{"type": "FeatureCollection", "features": geojson})
+				if err != nil {
+					return nil, err
+				}
+				var style map[string]interface{}
+				if gl.Style != nil {
+					style = gl.Style.StyleConfig
+				}
+				addVectorLayer(gl.DatasetID, gl.LayerID, gl.LayerName, gl.LayerID, "", gl.CRS,
+					gl.GeometryType, nil, len(features), bounds, minZoom, maxZoom, gl.Opacity, gl.IsVisible, idx, nil, style)
+				publishedVectors[len(publishedVectors)-1].GeoJSON = raw
+				continue
+			}
 			vtMap, _ := gl.Metadata["vector_tiles"].(map[string]interface{})
 			if vtMap == nil {
 				continue
@@ -622,7 +662,7 @@ func (s *PublishService) PublishMap(
 
 		// Second: any vector datasets (e.g. GeoPackages) not already covered via GIS layers
 		for _, ds := range allDatasets {
-			if ds == nil || !isVectorDataset(ds) || ds.StoragePath == "" {
+			if ds == nil || ds.IsOverlaySource() || !isVectorDataset(ds) || ds.StoragePath == "" {
 				continue
 			}
 			if hasLayerStack {
@@ -1562,7 +1602,12 @@ func (s *PublishService) resolveCompositeSpecPath(pm *models.PublishedMap) (stri
 	vectorSpecs := make([]map[string]interface{}, 0, len(pm.VectorLayers))
 	for idx, vl := range pm.VectorLayers {
 		srcFile := ""
-		if vl.TileDir != "" {
+		if len(vl.GeoJSON) != 0 {
+			srcFile = filepath.Join(cacheRoot, vl.LayerID+".geojson")
+			if err := os.WriteFile(srcFile, vl.GeoJSON, 0600); err != nil {
+				return "", err
+			}
+		} else if vl.TileDir != "" {
 			// vl.TileDir is .../datasets/<ds_id>/vector_tiles/<slug> -> parent of vector_tiles is dataset dir
 			dsParent := filepath.Dir(filepath.Dir(vl.TileDir))
 			if entries, err := os.ReadDir(dsParent); err == nil {

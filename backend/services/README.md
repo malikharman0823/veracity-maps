@@ -1,3 +1,15 @@
+# Processing and workspace cleanup
+
+`DatasetService.HandleOverlayUpload` restricts the dedicated importer to real
+GeoJSON, GPKG and KML content matching its extension. `WorkspaceRegistryService`
+marks preparation layers at creation and skips vector tile generation for them.
+`GISService` main-map listings exclude preparation-only layers. Dedicated import
+failures reclaim new source and registry state without changing prior imports.
+
+The standalone constructor creates one processing pool. In-memory jobs retain their submitting session through completion, failure and cancellation; cleanup checks actual worker liveness, not just the public job status. `WithIdleWorkspace` prevents reclamation while a queued/running or cancelled-but-executing task can access the workspace. Old SQL/account services remain only for staged backend consumer retirement.
+
+---
+
 # Package: `services`
 
 Located in [`backend/services/`](file:///c:/Users/harma/OneDrive/Desktop/veracity-maps/backend/services)

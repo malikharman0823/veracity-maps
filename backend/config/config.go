@@ -19,16 +19,7 @@ type Config struct {
 	MaxUploadSizeBytes int64
 	SessionIdleTimeout time.Duration
 	SessionMaxLifetime time.Duration
-	MSSQLConnStr       string
 	Environment        string
-	SMTPHost           string
-	SMTPPort           int
-	SMTPUsername       string
-	SMTPPassword       string
-	SMTPFrom           string
-	SMTPUseTLS         bool
-	ResendAPIKey       string
-	ResendFrom         string
 	AppPublicURL       string
 	WorkspaceTTL       time.Duration
 	BasemapTileURL     string
@@ -41,22 +32,11 @@ type Config struct {
 }
 
 func (c *Config) Validate() error {
-	if strings.TrimSpace(c.MSSQLConnStr) == "" && c.Environment != "test" {
-		return errors.New("MSSQL_CONNECTION_STRING is required outside tests")
-	}
 	if c.WorkspaceTTL <= 0 {
 		return errors.New("WORKSPACE_TTL must be positive")
 	}
-	if c.Environment != "test" {
-		if strings.TrimSpace(c.AppPublicURL) == "" {
-			return errors.New("APP_PUBLIC_URL is required outside tests")
-		}
-		if strings.TrimSpace(c.SMTPHost) == "" && strings.TrimSpace(c.ResendAPIKey) == "" {
-			return errors.New("SMTP_HOST (or RESEND_API_KEY) is required outside tests")
-		}
-		if strings.TrimSpace(c.SMTPFrom) == "" && strings.TrimSpace(c.ResendFrom) == "" {
-			return errors.New("SMTP_FROM_EMAIL (or RESEND_FROM_EMAIL) is required outside tests")
-		}
+	if c.MaxUploadSizeBytes <= 0 {
+		return errors.New("MAX_UPLOAD_SIZE_BYTES must be positive")
 	}
 	return nil
 }
@@ -110,53 +90,14 @@ func LoadConfig() *Config {
 	}
 
 	sessionStorageDir := getEnv("SESSION_STORAGE_DIR", filepath.Join(baseDir, "temp", "sessions"))
-	uploadDir := getEnv("UPLOAD_DIR", filepath.Join(baseDir, "storage", "uploads"))
-	processedDir := getEnv("PROCESSED_DIR", filepath.Join(baseDir, "storage", "processed"))
+	uploadDir := getEnv("UPLOAD_DIR", filepath.Join(baseDir, "temp", "uploads"))
+	processedDir := getEnv("PROCESSED_DIR", filepath.Join(baseDir, "temp", "processed"))
 
 	maxUploadBytes := int64(500 * 1024 * 1024) // 500 MB default
 	if envMax := os.Getenv("MAX_UPLOAD_SIZE_BYTES"); envMax != "" {
 		if val, err := strconv.ParseInt(envMax, 10, 64); err == nil && val > 0 {
 			maxUploadBytes = val
 		}
-	}
-
-	mssqlConn := os.Getenv("MSSQL_CONNECTION_STRING")
-	if mssqlConn == "" {
-		mssqlHost := getEnv("MSSQL_HOST", "")
-		if mssqlHost != "" {
-			mssqlPort := getEnv("MSSQL_PORT", "1433")
-			mssqlUser := getEnv("MSSQL_USER", "")
-			mssqlPassword := getEnv("MSSQL_PASSWORD", "")
-			mssqlDatabase := getEnv("MSSQL_DATABASE", "veracity_maps")
-
-			if mssqlUser != "" {
-				mssqlConn = "sqlserver://" + mssqlUser + ":" + mssqlPassword + "@" + mssqlHost + ":" + mssqlPort + "?database=" + mssqlDatabase
-			} else {
-				mssqlConn = "server=" + mssqlHost + ";database=" + mssqlDatabase + ";trusted_connection=yes"
-			}
-		}
-	}
-
-	smtpPort := 587
-	if pStr := getEnv("SMTP_PORT", ""); pStr != "" {
-		if pVal, err := strconv.Atoi(pStr); err == nil && pVal > 0 {
-			smtpPort = pVal
-		}
-	}
-	smtpUseTLS := false
-	if tlsStr := getEnv("SMTP_USE_TLS", ""); tlsStr != "" {
-		smtpUseTLS = (tlsStr == "true" || tlsStr == "1" || tlsStr == "yes")
-	} else if smtpPort == 465 {
-		smtpUseTLS = true
-	}
-
-	smtpHost := getEnv("SMTP_HOST", "")
-	smtpUser := getEnv("SMTP_USERNAME", getEnv("SMTP_USER", ""))
-	smtpPass := getEnv("SMTP_PASSWORD", getEnv("SMTP_PASS", ""))
-	smtpFrom := getEnv("SMTP_FROM_EMAIL", getEnv("SMTP_FROM", ""))
-	resendFrom := os.Getenv("RESEND_FROM_EMAIL")
-	if smtpFrom == "" {
-		smtpFrom = resendFrom
 	}
 
 	return &Config{
@@ -166,18 +107,9 @@ func LoadConfig() *Config {
 		UploadDir:          uploadDir,
 		ProcessedDir:       processedDir,
 		MaxUploadSizeBytes: maxUploadBytes,
-		SessionIdleTimeout: 24 * time.Hour,
+		SessionIdleTimeout: workspaceTTL,
 		SessionMaxLifetime: 7 * 24 * time.Hour,
-		MSSQLConnStr:       mssqlConn,
 		Environment:        getEnv("APP_ENV", "development"),
-		SMTPHost:           smtpHost,
-		SMTPPort:           smtpPort,
-		SMTPUsername:       smtpUser,
-		SMTPPassword:       smtpPass,
-		SMTPFrom:           smtpFrom,
-		SMTPUseTLS:         smtpUseTLS,
-		ResendAPIKey:       os.Getenv("RESEND_API_KEY"),
-		ResendFrom:         resendFrom,
 		AppPublicURL:       os.Getenv("APP_PUBLIC_URL"),
 		WorkspaceTTL:       workspaceTTL,
 		BasemapTileURL:     getEnv("BASEMAP_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),

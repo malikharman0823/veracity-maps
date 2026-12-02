@@ -75,28 +75,39 @@ func generateGISID(prefix, seed string) string {
 // 1. IN-MEMORY GIS REPOSITORY
 // ============================================================================
 
+type gisLayerScope struct {
+	mapID     string
+	datasetID string
+}
+
+func (owner gisLayerScope) belongsTo(scope map[string]bool) bool {
+	return scope[owner.mapID] || owner.mapID == "" && scope[owner.datasetID]
+}
+
 type MemoryGISRepository struct {
-	mu            sync.RWMutex
-	layers        map[string]*models.MapLayer
-	groups        map[string]*models.LayerGroup
-	fields        map[string][]*models.LayerField
-	features      map[string]*models.VectorFeature
-	history       map[string][]*models.FeatureHistoryRecord
-	styles        map[string]*models.LayerStyle
-	datasetLayers map[string][]models.DatasetLayerInfo
-	queries       map[string]*models.SpatialQuery
+	mu                 sync.RWMutex
+	layers             map[string]*models.MapLayer
+	groups             map[string]*models.LayerGroup
+	fields             map[string][]*models.LayerField
+	features           map[string]*models.VectorFeature
+	history            map[string][]*models.FeatureHistoryRecord
+	styles             map[string]*models.LayerStyle
+	datasetLayers      map[string][]models.DatasetLayerInfo
+	queries            map[string]*models.SpatialQuery
+	deletedLayerScopes map[string]gisLayerScope
 }
 
 func NewMemoryGISRepository() *MemoryGISRepository {
 	return &MemoryGISRepository{
-		layers:        make(map[string]*models.MapLayer),
-		groups:        make(map[string]*models.LayerGroup),
-		fields:        make(map[string][]*models.LayerField),
-		features:      make(map[string]*models.VectorFeature),
-		history:       make(map[string][]*models.FeatureHistoryRecord),
-		styles:        make(map[string]*models.LayerStyle),
-		datasetLayers: make(map[string][]models.DatasetLayerInfo),
-		queries:       make(map[string]*models.SpatialQuery),
+		layers:             make(map[string]*models.MapLayer),
+		groups:             make(map[string]*models.LayerGroup),
+		fields:             make(map[string][]*models.LayerField),
+		features:           make(map[string]*models.VectorFeature),
+		history:            make(map[string][]*models.FeatureHistoryRecord),
+		styles:             make(map[string]*models.LayerStyle),
+		datasetLayers:      make(map[string][]models.DatasetLayerInfo),
+		queries:            make(map[string]*models.SpatialQuery),
+		deletedLayerScopes: make(map[string]gisLayerScope),
 	}
 }
 
@@ -190,13 +201,18 @@ func (r *MemoryGISRepository) GetLayers(ctx context.Context, mapID string) ([]*m
 			list = append(list, &cp)
 		}
 	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].DisplayOrder == list[j].DisplayOrder {
-			return list[i].CreatedAt.Before(list[j].CreatedAt)
-		}
-		return list[i].DisplayOrder < list[j].DisplayOrder
-	})
+	sort.Slice(list, func(i, j int) bool { return mapLayerLess(list[i], list[j]) })
 	return list, nil
+}
+
+func mapLayerLess(first, second *models.MapLayer) bool {
+	if first.DisplayOrder != second.DisplayOrder {
+		return first.DisplayOrder < second.DisplayOrder
+	}
+	if !first.CreatedAt.Equal(second.CreatedAt) {
+		return first.CreatedAt.Before(second.CreatedAt)
+	}
+	return first.LayerID < second.LayerID
 }
 
 func (r *MemoryGISRepository) GetLayer(ctx context.Context, layerID string) (*models.MapLayer, error) {
@@ -264,9 +280,11 @@ func (r *MemoryGISRepository) DeleteLayer(ctx context.Context, layerID string) e
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if _, ok := r.layers[layerID]; !ok {
+	layer, ok := r.layers[layerID]
+	if !ok {
 		return models.ErrLayerNotFound
 	}
+	r.deletedLayerScopes[layerID] = gisLayerScope{mapID: layer.MapID, datasetID: layer.DatasetID}
 	delete(r.layers, layerID)
 	delete(r.fields, layerID)
 	delete(r.styles, layerID)
@@ -283,11 +301,42 @@ func (r *MemoryGISRepository) ReorderLayers(ctx context.Context, mapID string, l
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	selected := make(map[string]bool, len(layerIDs))
+	reordered := make([]*models.MapLayer, 0, len(layerIDs))
+	for _, id := range layerIDs {
+		if layer := r.layers[id]; layer != nil && layer.MapID == mapID && !selected[id] {
+			selected[id] = true
+			reordered = append(reordered, layer)
+		}
+	}
+	ordered := make([]*models.MapLayer, 0)
+	for _, layer := range r.layers {
+		if layer.MapID == mapID {
+			ordered = append(ordered, layer)
+		}
+	}
+	sort.Slice(ordered, func(i, j int) bool { return mapLayerLess(ordered[i], ordered[j]) })
+
+	ranks := make([]int, len(ordered))
+	duplicateRanks := false
+	for index, layer := range ordered {
+		ranks[index] = layer.DisplayOrder
+		duplicateRanks = duplicateRanks || (index > 0 && ranks[index-1] == ranks[index])
+	}
 	now := time.Now().UTC()
-	for idx, lid := range layerIDs {
-		if l, ok := r.layers[lid]; ok && l.MapID == mapID {
-			l.DisplayOrder = idx
-			l.UpdatedAt = now
+	next := 0
+	for index, layer := range ordered {
+		if selected[layer.LayerID] {
+			layer = reordered[next]
+			next++
+		}
+		rank := ranks[index]
+		if duplicateRanks || len(reordered) == len(ordered) {
+			rank = index
+		}
+		if layer.DisplayOrder != rank {
+			layer.DisplayOrder = rank
+			layer.UpdatedAt = now
 		}
 	}
 	return nil

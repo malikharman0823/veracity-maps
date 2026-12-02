@@ -1,5 +1,10 @@
 # Package: `gis`
 
+`InspectOverlayDatasetFile` calls the Python `inspect_overlay` action for the
+dedicated GeoJSON/GPKG/KML importer. It requires the detected GDAL driver to
+match the extension before complete layer discovery. General format inspection
+continues through `InspectVectorDatasetFile`.
+
 Located in [`backend/gis/`](file:///c:/Users/harma/OneDrive/Desktop/veracity-maps/backend/gis)
 
 The `gis` package implements spatial algorithms natively in pure Go, including raster metadata extraction, world file parsing and writing, GDAL VRT XML generation, ground control point spatial distribution analysis, and least-squares regression for similarity and affine transformations.

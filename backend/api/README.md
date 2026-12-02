@@ -1,3 +1,22 @@
+# Temporary configuration and lifecycle
+
+`GET /api/workspace` returns `{session_id, configuration}` in the normal response envelope. `PATCH /api/workspace` accepts `{configuration: {...partial fields}}` (64 KiB maximum), validates map metadata and same-workspace dataset references, and atomically merges changes. Supported fields: `name`, `primary_dataset_id`, `members`, `camera`, `layer_order`, `active_view`. The old session `map-config` route returns 410 in standalone mode. Clear/end/delete aliases and `CleanupExpiredWorkspaces` share coordinated cleanup. Busy workers yield `409 WORKSPACE_BUSY`; external source references yield `409 WORKSPACE_IN_USE`. Expiration skips both and retries later. Dataset DELETE uses the same worker/reference guards. `force=true` only bypasses same-workspace GIS dependencies. Legacy end aliases require POST and return 405 for GET.
+
+---
+
+# Standalone API
+
+`overlays.go` provides the anonymous overlay collection, strict multipart import,
+main-map reference add/detach and dedicated layer deletion under the temporary
+workspace lifecycle guard. Main generic overlay deletion detaches its reference.
+See [`docs/gis-overlays.md`](../../docs/gis-overlays.md) for payloads and methods.
+
+`NewStandaloneRouter(cfg, repo, sm)` is the application constructor. It exposes anonymous GIS routes and `DELETE /api/workspace` for explicit cleanup using `X-Session-ID`. Account, personal-file and collaboration APIs return `410 FEATURE_RETIRED`. Workspace references must match random `sess_` IDs. Untrusted browser origins are rejected before mutation. Legacy `NewRouter` remains for migration regression fixtures; its account routes are not active in application startup.
+
+See `AUDIT_REPORT.md` and `FINAL_QA_REPORT.md` at the repository root for current status.
+
+---
+
 # Package: `api`
 
 Located in [`backend/api/`](file:///c:/Users/harma/OneDrive/Desktop/veracity-maps/backend/api)

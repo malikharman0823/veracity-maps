@@ -3,11 +3,6 @@ export async function loadSessionResources({ ensureSession, loadResources }) {
   return Promise.all(loadResources.map((loadResource) => loadResource()))
 }
 
-export async function loadMapWorkspace({ ensureSession, loadMap }) {
-  await ensureSession()
-  return loadMap()
-}
-
 export function isBackendSessionId(sessionId) {
   return /^sess_[0-9a-f]{32}$/.test(sessionId || "")
 }

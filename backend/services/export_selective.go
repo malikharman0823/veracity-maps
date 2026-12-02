@@ -121,7 +121,7 @@ type ExportManifest struct {
 // MBTiles-backed .zip project package containing selected buildings, floors, layers, vectors, and metadata.
 func (s *ExportService) GenerateSelectiveExport(sessionID, primaryDatasetID string, params SelectiveExportParams) (string, string, error) {
 	primaryDs, err := s.repo.GetDataset(sessionID, primaryDatasetID)
-	if err != nil || primaryDs == nil {
+	if err != nil || primaryDs == nil || primaryDs.IsOverlaySource() {
 		return "", "", fmt.Errorf("DATASET_NOT_FOUND: Primary dataset not found: %w", err)
 	}
 
@@ -165,7 +165,9 @@ func (s *ExportService) GenerateSelectiveExport(sessionID, primaryDatasetID stri
 
 	datasetMap := make(map[string]*models.Dataset)
 	for _, ds := range allDatasets {
-		datasetMap[ds.ID] = ds
+		if ds != nil && !ds.IsOverlaySource() {
+			datasetMap[ds.ID] = ds
+		}
 	}
 	if _, ok := datasetMap[primaryDatasetID]; !ok {
 		datasetMap[primaryDatasetID] = primaryDs

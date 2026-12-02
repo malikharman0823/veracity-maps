@@ -7,25 +7,6 @@ import {
   mapConfigurationMemberIds,
 } from "./sessionLoading.js"
 
-test("map workspace waits for a real session before loading the map", async () => {
-  assert.equal(typeof sessionLoading.loadMapWorkspace, "function")
-
-  const calls = []
-  const result = await sessionLoading.loadMapWorkspace({
-    ensureSession: async () => {
-      calls.push("session")
-      return "sess_123"
-    },
-    loadMap: async () => {
-      calls.push("map")
-      return { id: "map_123" }
-    },
-  })
-
-  assert.deepEqual(calls, ["session", "map"])
-  assert.deepEqual(result, { id: "map_123" })
-})
-
 test("only backend session IDs are eligible for recovery probes", () => {
   assert.equal(typeof sessionLoading.isBackendSessionId, "function")
   assert.equal(sessionLoading.isBackendSessionId("map_map_b259951007958ecb"), false)

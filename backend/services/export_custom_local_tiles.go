@@ -105,7 +105,7 @@ type CustomLocalTilesConfig struct {
 // custom icons, MapLibre styles, and CRS configurations into Custom_Local_Tiles.zip.
 func (s *ExportService) GenerateCustomLocalTilesExport(sessionID, primaryDatasetID string, params SelectiveExportParams) (string, string, error) {
 	primaryDs, err := s.repo.GetDataset(sessionID, primaryDatasetID)
-	if err != nil || primaryDs == nil {
+	if err != nil || primaryDs == nil || primaryDs.IsOverlaySource() {
 		return "", "", fmt.Errorf("DATASET_NOT_FOUND: Primary dataset not found: %w", err)
 	}
 
@@ -122,13 +122,13 @@ func (s *ExportService) GenerateCustomLocalTilesExport(sessionID, primaryDataset
 
 	datasetMap := make(map[string]*models.Dataset)
 	for _, ds := range allDatasets {
-		if ds != nil {
+		if ds != nil && !ds.IsOverlaySource() {
 			datasetMap[ds.ID] = ds
 		}
 	}
 	if s.repo != nil {
 		for _, ds := range s.repo.ListAllDatasets() {
-			if ds != nil {
+			if ds != nil && !ds.IsOverlaySource() {
 				if _, ok := datasetMap[ds.ID]; !ok {
 					datasetMap[ds.ID] = ds
 				}

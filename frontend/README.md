@@ -1,3 +1,17 @@
+# Temporary map configuration
+
+Project > Rename Workspace changes the in-memory map name. Dataset selection, member IDs, camera, layer stacking and records view also restore after refresh. Account UI, token wrappers and personal-map save/lock/share code have been removed. Export remains the portable save action; the current XYZ ZIP still does not satisfy the final `.mtmap` specification. The browser suite now covers temporary configuration restore and clear against the real backend.
+
+---
+
+# Anonymous workspace routes
+
+`App.jsx` opens the map workspace directly at `/` and `/workspace`; `/imports` lists temporary imports. Dataset workspace/georeferencing routes remain. Login, registration, profiles and account dashboard routes are absent from the active route tree. The HTTP client sends workspace references without bearer tokens or credentialed cookies. Project > Clear Temporary Workspace removes the active workspace. Legacy account source remains pending removal.
+
+See `AUDIT_REPORT.md` and `FINAL_QA_REPORT.md` at the repository root for current status.
+
+---
+
 # Veracity Maps — Frontend Application
 
 The **Veracity Maps Frontend** is a modern Single Page Application (SPA) built with React 19, Vite 7, TailwindCSS 4, and MapLibre GL JS. It provides an intuitive canvas for inspecting uploaded raster datasets, placing ground control points (GCPs), previewing georeferenced raster overlays, configuring layer opacities, and downloading project packages.

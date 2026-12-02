@@ -17,11 +17,10 @@ import (
 )
 
 type queuedProcessingTask struct {
-	jobID     string
-	userID    string
-	sessionID string
-	runner    func(ctx context.Context, job *models.ProcessingJob) (map[string]interface{}, error)
-	doneCh    chan struct{}
+	jobID  string
+	userID string
+	runner func(ctx context.Context, job *models.ProcessingJob) (map[string]interface{}, error)
+	doneCh chan struct{}
 }
 
 // ProcessingService implements the centralized Phase 2 GIS Processing Engine and Worker Pool.
@@ -35,6 +34,7 @@ type ProcessingService struct {
 
 	mu            sync.Mutex
 	activeCancels map[string]context.CancelFunc
+	pendingTasks  map[string]bool
 	queue         chan *queuedProcessingTask
 }
 
@@ -59,6 +59,7 @@ func NewProcessingService(
 		sessionRepo:   sessionRepo,
 		tempDir:       tempDir,
 		activeCancels: make(map[string]context.CancelFunc),
+		pendingTasks:  make(map[string]bool),
 		queue:         make(chan *queuedProcessingTask, 128),
 	}
 	// Launch 4 controlled background worker goroutines
@@ -83,6 +84,11 @@ func (s *ProcessingService) workerLoop() {
 
 func (s *ProcessingService) executeTask(task *queuedProcessingTask) {
 	defer close(task.doneCh)
+	defer func() {
+		s.mu.Lock()
+		delete(s.pendingTasks, task.jobID)
+		s.mu.Unlock()
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	s.mu.Lock()
@@ -147,6 +153,15 @@ func (s *ProcessingService) ValidateProcessingRequest(req models.ProcessingJobRe
 	alg, err := gis.GetAlgorithmDetails(req.AlgorithmName)
 	if err != nil {
 		return nil, models.NewValidationError("UNKNOWN_ALGORITHM", err.Error(), "algorithm_name")
+	}
+	if req.OutputScope == "overlays" {
+		switch strings.ReplaceAll(req.AlgorithmName, "-", "_") {
+		case "buffer", "centroid", "calculate_geometry", "intersection", "union", "difference",
+			"clip", "symmetrical_difference", "dissolve", "spatial_join", "proximity",
+			"distance_matrix", "nearest_facility", "raster_contours", "topology":
+		default:
+			return nil, models.NewValidationError("INVALID_OUTPUT_SCOPE", "This algorithm does not support overlay output", "output_scope")
+		}
 	}
 	for _, param := range alg.Parameters {
 		val, exists := req.Parameters[param.Name]
@@ -292,7 +307,31 @@ func validateAlgorithmParamValue(param models.AlgorithmParameterSpec, val interf
 	return nil
 }
 
+type overlayProcessingContextKey struct{}
+
 func (s *ProcessingService) CreateProcessingJob(ctx context.Context, userID, mapID, projectID, algName string, inputCfg map[string]interface{}, inputs []models.ProcessingJobInput) (*models.ProcessingJob, error) {
+	if workspaceID, scoped := ctx.Value(overlayProcessingContextKey{}).(string); scoped {
+		if mapID != workspaceID {
+			return nil, models.NewValidationError("INVALID_OUTPUT_SCOPE", "Overlay output must belong to the active workspace", "map_id")
+		}
+		if inputCfg == nil {
+			inputCfg = make(map[string]interface{})
+		}
+		for _, input := range inputs {
+			if input.LayerID != "" {
+				layer, err := s.gisRepo.GetLayer(ctx, input.LayerID)
+				if err != nil || layer.MapID != workspaceID {
+					return nil, models.ErrLayerNotFound
+				}
+			}
+			if input.DatasetID != "" {
+				if _, err := s.sessionRepo.GetDataset(workspaceID, input.DatasetID); err != nil {
+					return nil, models.ErrNotFound
+				}
+			}
+		}
+		inputCfg["output_scope"] = "overlays"
+	}
 	if mapID != "" && userID != "" {
 		if _, err := s.gisService.checkMapAccess(ctx, mapID, userID, true); err != nil {
 			return nil, err
@@ -325,12 +364,20 @@ func (s *ProcessingService) QueueProcessingJob(
 	runner func(ctx context.Context, job *models.ProcessingJob) (map[string]interface{}, error),
 ) (*models.ProcessingJob, error) {
 	task := &queuedProcessingTask{
-		jobID:     job.JobID,
-		userID:    userID,
-		sessionID: sessionID,
-		runner:    runner,
-		doneCh:    make(chan struct{}),
+		jobID:  job.JobID,
+		userID: userID,
+		runner: runner,
+		doneCh: make(chan struct{}),
 	}
+	s.mu.Lock()
+	if repo, ok := s.procRepo.(*repository.MemoryProcessingRepository); ok {
+		if err := repo.SetJobSession(job.JobID, sessionID); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+	s.pendingTasks[job.JobID] = true
+	s.mu.Unlock()
 	s.queue <- task
 
 	if waitBrief {
@@ -475,6 +522,26 @@ func (s *ProcessingService) saveVectorOutputLayer(
 	if geomType == "" {
 		geomType = "Polygon"
 	}
+	var metadata map[string]interface{}
+	job, err := s.procRepo.GetJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	if job.InputConfig["output_scope"] == "overlays" {
+		metadata = map[string]interface{}{
+			models.OverlayWorkspaceMetadata: true, models.OverlayWorkspaceOnlyMetadata: true,
+		}
+		if gis.ParseSRID(crs) != 4326 {
+			for i := range items {
+				geometry, err := gis.TransformGeometryCRS(items[i].Geometry, crs, "EPSG:4326")
+				if err != nil {
+					return nil, fmt.Errorf("reproject overlay output: %w", err)
+				}
+				items[i].Geometry = *geometry
+			}
+		}
+		crs = "EPSG:4326"
+	}
 
 	// Discover schema fields from features' properties
 	var fields []models.AddFieldRequest
@@ -561,6 +628,7 @@ func (s *ProcessingService) saveVectorOutputLayer(
 		Opacity:      &op,
 		CRS:          crs,
 		Bounds:       unionBounds,
+		Metadata:     metadata,
 	})
 	if err != nil {
 		return nil, err
@@ -2268,6 +2336,14 @@ func featureDisplayName(feats []*models.VectorFeature, idx int, props map[string
 func (s *ProcessingService) ExecuteGenericJob(ctx context.Context, userID, sessionID string, req models.ProcessingJobRequest) (*models.ProcessingJob, error) {
 	if _, err := s.ValidateProcessingRequest(req); err != nil {
 		return nil, err
+	}
+	if req.OutputScope == "overlays" {
+		nestedMap, _ := req.Parameters["map_id"].(string)
+		if userID != "" || sessionID == "" || (req.MapID != "" && req.MapID != sessionID) || (nestedMap != "" && nestedMap != sessionID) {
+			return nil, models.NewValidationError("INVALID_OUTPUT_SCOPE", "Overlay output must belong to the active workspace", "map_id")
+		}
+		req.MapID = sessionID
+		ctx = context.WithValue(ctx, overlayProcessingContextKey{}, sessionID)
 	}
 	alg := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(req.AlgorithmName)), "-", "_")
 	rawParams, _ := json.Marshal(req.Parameters)

@@ -73,6 +73,8 @@ func (h *Handler) CreateLayer(w http.ResponseWriter, r *http.Request, user *mode
 		return
 	}
 	req.MapID = mapID
+	delete(req.Metadata, models.OverlayWorkspaceMetadata)
+	delete(req.Metadata, models.OverlayWorkspaceOnlyMetadata)
 	layer, err := h.svc.CreateLayer(r.Context(), userIDFromUser(user), req)
 	if err != nil {
 		writeGISError(w, err)

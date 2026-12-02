@@ -406,20 +406,10 @@ func TestProfileAvatarValidationAndPersistence(t *testing.T) {
 	}
 }
 
-func TestProfileConfigRequiresResendOutsideTests(t *testing.T) {
-	for _, missing := range []string{"RESEND_API_KEY", "RESEND_FROM_EMAIL", "APP_PUBLIC_URL"} {
-		cfg := &config.Config{Environment: "production", MSSQLConnStr: "configured", WorkspaceTTL: time.Hour, ResendAPIKey: "test-key", ResendFrom: "maps@example.com", AppPublicURL: "https://maps.example.com"}
-		switch missing {
-		case "RESEND_API_KEY":
-			cfg.ResendAPIKey = " "
-		case "RESEND_FROM_EMAIL":
-			cfg.ResendFrom = ""
-		case "APP_PUBLIC_URL":
-			cfg.AppPublicURL = ""
-		}
-		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), missing) {
-			t.Fatalf("expected %s validation error, got %v", missing, err)
-		}
+func TestStandaloneConfigDoesNotRequireProfileServices(t *testing.T) {
+	cfg := &config.Config{Environment: "production", WorkspaceTTL: time.Hour, MaxUploadSizeBytes: 1024}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("profile services must not block startup: %v", err)
 	}
 }
 

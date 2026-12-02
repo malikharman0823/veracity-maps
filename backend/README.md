@@ -1,3 +1,11 @@
+# Current standalone startup
+
+`main.go` uses `api.NewStandaloneRouter` and memory repositories. It does not connect to SQL Server, initialize accounts, run SQL migrations or construct mailers. Files live under a fresh temporary run directory; graceful shutdown removes that directory. Existing storage is preserved. Legacy source below is migration context, not current setup requirements.
+
+See `AUDIT_REPORT.md` and `FINAL_QA_REPORT.md` at the repository root for current status.
+
+---
+
 # Veracity Maps — Backend Overview
 
 The **Veracity Maps Backend** is a modular, zero-dependency Go web service built using the standard Go `net/http` library. It exposes RESTful API endpoints for managing geospatial raster datasets, validating files, executing least-squares affine transformations, managing layers, placing customizable geographic icon markers, managing multi-floor building plans, and importing multi-dataset ZIP archives.

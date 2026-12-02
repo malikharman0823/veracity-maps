@@ -247,6 +247,9 @@ func (s *ExportService) GenerateExport(sessionID, datasetID, format string) (str
 	if err != nil {
 		return "", "", err
 	}
+	if dataset.IsOverlaySource() {
+		return "", "", repository.ErrDatasetNotFound
+	}
 
 	format = strings.ToLower(strings.TrimSpace(format))
 	if format == "" {

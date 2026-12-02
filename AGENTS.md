@@ -60,3 +60,11 @@ Before marking any task as complete, verify every applicable item:
 - [ ] **Automated Runner**: `powershell -ExecutionPolicy Bypass -File test-all.ps1` exits with code 0.
 - [ ] **No Secrets**: No API tokens, credentials, or private filepaths committed to source or logged.
 - [ ] **Documentation Updated**: Directory READMEs reflect all new or modified functions and API contracts.
+
+## Standalone migration status (2026-12-02)
+
+- The supplied standalone specification supersedes the previous account/MSSQL product architecture.
+- Application startup uses `api.NewStandaloneRouter`, memory repositories and an isolated temporary run directory. Do not restore SQL/email startup or account navigation.
+- Legacy `NewRouter`, SQL implementations and account fixtures remain for staged regression work; their presence is not evidence of a runtime requirement.
+- Preserve existing `storage/` and user `exports/`. Cleanup may only target the active temporary run/workspace.
+- Review `AUDIT_REPORT.md` before removing shared repository files. Preserve GIS capabilities and record incomplete acceptance items honestly in `FINAL_QA_REPORT.md`.

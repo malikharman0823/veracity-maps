@@ -17,6 +17,32 @@ type StorageManager struct {
 	ProcessedDir   string
 }
 
+// NewTemporaryStorageManager isolates this server run from existing uploads and
+// exports. Its cleanup function only removes the directory created by MkdirTemp.
+func NewTemporaryStorageManager(baseDir string) (*StorageManager, func() error, error) {
+	if err := os.MkdirAll(baseDir, 0755); err != nil {
+		return nil, nil, err
+	}
+	runDir, err := os.MkdirTemp(baseDir, "run-")
+	if err != nil {
+		return nil, nil, err
+	}
+	sm := &StorageManager{
+		BaseSessionDir: filepath.Join(runDir, "sessions"),
+		BaseProjectDir: filepath.Join(runDir, "projects"),
+		UploadDir:      filepath.Join(runDir, "uploads"),
+		ProcessedDir:   filepath.Join(runDir, "processed"),
+	}
+	cleanup := func() error { return SafeRemoveAll(runDir) }
+	for _, dir := range []string{sm.BaseSessionDir, sm.BaseProjectDir, sm.UploadDir, sm.ProcessedDir} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			_ = cleanup()
+			return nil, nil, err
+		}
+	}
+	return sm, cleanup, nil
+}
+
 func NewStorageManager(sessionDir, uploadDir, processedDir string) (*StorageManager, error) {
 	sm := &StorageManager{
 		BaseSessionDir: sessionDir,

@@ -64,6 +64,7 @@ type AlgorithmParameterSpec struct {
 
 // ProcessingJob represents an asynchronous or completed GIS processing task.
 type ProcessingJob struct {
+	SessionID     string                 `json:"-"`
 	JobID         string                 `json:"job_id"`
 	ProjectID     string                 `json:"project_id,omitempty"`
 	MapID         string                 `json:"map_id,omitempty"`
@@ -160,6 +161,7 @@ type ProcessingJobRequest struct {
 	InputDatasetIDs []string               `json:"input_dataset_ids"`
 	InputLayerIDs   []string               `json:"input_layer_ids"`
 	OutputName      string                 `json:"output_name"`
+	OutputScope     string                 `json:"output_scope,omitempty"`
 	Sync            bool                   `json:"sync,omitempty"`
 }
 
@@ -167,6 +169,9 @@ func (r *ProcessingJobRequest) Validate() error {
 	r.AlgorithmName = strings.ToLower(strings.TrimSpace(r.AlgorithmName))
 	if r.AlgorithmName == "" {
 		return NewValidationError("MISSING_ALGORITHM", "algorithm_name is required", "algorithm_name")
+	}
+	if r.OutputScope != "" && r.OutputScope != "overlays" {
+		return NewValidationError("INVALID_OUTPUT_SCOPE", "output_scope must be overlays or empty", "output_scope")
 	}
 	if r.Parameters == nil {
 		r.Parameters = map[string]interface{}{}
@@ -594,6 +599,67 @@ func (r *RasterContoursRequest) Validate() error {
 	}
 	if strings.TrimSpace(r.ElevationField) == "" {
 		r.ElevationField = "elevation"
+	}
+	return nil
+}
+
+type RasterSlopeRequest struct {
+	MapID                 string    `json:"map_id"`
+	RasterDatasetID       string    `json:"raster_dataset_id"`
+	LayerID               string    `json:"layer_id,omitempty"`
+	Mode                  string    `json:"mode,omitempty"`
+	ElevationDatasetID    string    `json:"elevation_dataset_id,omitempty"`
+	InputDatasetIDs       []string  `json:"input_dataset_ids,omitempty"`
+	ReferenceMinElevation *float64  `json:"reference_min_elevation,omitempty"`
+	ReferenceMaxElevation *float64  `json:"reference_max_elevation,omitempty"`
+	Engine                string    `json:"engine,omitempty"`
+	Units                 string    `json:"units,omitempty"`
+	ClassificationRanges  []float64 `json:"classification_ranges,omitempty"`
+	ColorRamp             []string  `json:"color_ramp,omitempty"`
+	SimplifyTolerance     float64   `json:"simplify_tolerance,omitempty"`
+	OutputName            string    `json:"output_name,omitempty"`
+	Sync                  bool      `json:"sync,omitempty"`
+}
+
+func (r *RasterSlopeRequest) Validate() error {
+	if strings.TrimSpace(r.RasterDatasetID) == "" && strings.TrimSpace(r.LayerID) == "" {
+		return NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id or layer_id is required", "raster_dataset_id")
+	}
+	u := strings.ToLower(strings.TrimSpace(r.Units))
+	if u == "" {
+		u = "degrees"
+	}
+	if u != "degrees" && u != "percent" && u != "percentage" {
+		return NewValidationError("INVALID_UNITS", "units must be degrees or percent", "units")
+	}
+	r.Units = u
+	if strings.TrimSpace(r.Engine) == "" {
+		r.Engine = "gdal"
+	}
+	return nil
+}
+
+type RasterAspectRequest struct {
+	MapID                 string   `json:"map_id"`
+	RasterDatasetID       string   `json:"raster_dataset_id"`
+	LayerID               string   `json:"layer_id,omitempty"`
+	Mode                  string   `json:"mode,omitempty"`
+	ElevationDatasetID    string   `json:"elevation_dataset_id,omitempty"`
+	InputDatasetIDs       []string `json:"input_dataset_ids,omitempty"`
+	ReferenceMinElevation *float64 `json:"reference_min_elevation,omitempty"`
+	ReferenceMaxElevation *float64 `json:"reference_max_elevation,omitempty"`
+	Engine                string   `json:"engine,omitempty"`
+	SimplifyTolerance     float64  `json:"simplify_tolerance,omitempty"`
+	OutputName            string   `json:"output_name,omitempty"`
+	Sync                  bool     `json:"sync,omitempty"`
+}
+
+func (r *RasterAspectRequest) Validate() error {
+	if strings.TrimSpace(r.RasterDatasetID) == "" && strings.TrimSpace(r.LayerID) == "" {
+		return NewValidationError("MISSING_RASTER_DATASET", "raster_dataset_id or layer_id is required", "raster_dataset_id")
+	}
+	if strings.TrimSpace(r.Engine) == "" {
+		r.Engine = "gdal"
 	}
 	return nil
 }

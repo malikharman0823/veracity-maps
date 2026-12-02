@@ -98,6 +98,18 @@ func (r *MemoryProcessingRepository) GetJob(ctx context.Context, jobID string) (
 	return &cp, nil
 }
 
+// SetJobSession records the submitting workspace for the lifetime of the job.
+func (r *MemoryProcessingRepository) SetJobSession(jobID, sessionID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	job, ok := r.jobs[jobID]
+	if !ok {
+		return models.ErrNotFound
+	}
+	job.SessionID = sessionID
+	return nil
+}
+
 func (r *MemoryProcessingRepository) ListJobs(ctx context.Context, userID, mapID string, limit int) ([]*models.ProcessingJob, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

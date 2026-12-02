@@ -21,6 +21,7 @@ import {
   validateProcessingRequest,
   executeProcessingJob,
   listProcessingJobs,
+  getProcessingJob,
   getProcessingJobLogs,
   getTopologyErrors,
   fixTopologyErrors,
@@ -36,7 +37,8 @@ const CATEGORY_BUCKETS = [
   { id: "raster_tools", label: "Raster Tools", ids: ["raster_clip", "raster_reproject", "raster_resample"] },
 ]
 
-const ALLOWED_ALG_IDS = new Set(CATEGORY_BUCKETS.flatMap((b) => b.ids))
+const VECTOR_CATEGORIES = CATEGORY_BUCKETS.filter((category) => category.id.startsWith("vector_"))
+const isPending = (job) => job?.status === "queued" || job?.status === "running"
 
 export default function DockedProcessingToolbox({
   mapId,
@@ -53,6 +55,7 @@ export default function DockedProcessingToolbox({
   onJobCompleted,
   onOpenAttributeTable,
   onCollapse,
+  vectorOnly = false,
   notify,
 }) {
   const [algorithms, setAlgorithms] = useState([])
@@ -106,13 +109,15 @@ export default function DockedProcessingToolbox({
     setLoadingAlgs(true)
     listProcessingAlgorithms()
       .then((res) => {
-        const list = (res?.algorithms || []).filter((a) => ALLOWED_ALG_IDS.has(a.algorithm_id))
+        const categories = vectorOnly ? VECTOR_CATEGORIES : CATEGORY_BUCKETS
+        const ids = new Set(categories.flatMap((category) => category.ids))
+        const list = (res?.algorithms || []).filter((algorithm) => ids.has(algorithm.algorithm_id))
         setAlgorithms(list)
       })
       .catch(() => {})
       .finally(() => setLoadingAlgs(false))
     refreshHistory()
-  }, [mapId])
+  }, [mapId, vectorOnly])
 
   useEffect(() => {
     if (focusSearchTick > 0) {
@@ -197,6 +202,7 @@ export default function DockedProcessingToolbox({
     }
     return {
       map_id: mapId,
+      ...(vectorOnly ? { output_scope: "overlays" } : {}),
       algorithm_name: selectedAlg.algorithm_id,
       parameters: formattedParams,
       output_name: formattedParams.output_name || `${selectedAlg.name} Output`,
@@ -214,6 +220,46 @@ export default function DockedProcessingToolbox({
     }
   }
 
+  const loadJobResult = async (job) => {
+    if (job?.job_id) {
+      const logsRes = await getProcessingJobLogs(job.job_id).catch(() => ({ logs: [] }))
+      setJobLogs(logsRes?.logs || [])
+      if (job.algorithm_name === "topology") {
+        const errRes = await getTopologyErrors(job.job_id).catch(() => ({ errors: [] }))
+        setTopologyErrors(errRes?.errors || [])
+      }
+    }
+    refreshHistory()
+    onJobCompleted?.(job)
+    notify?.(`${selectedAlg.name} finished (${job?.status || "done"})`, job?.status === "failed" ? "error" : undefined)
+  }
+
+  useEffect(() => {
+    if (!vectorOnly || !isPending(activeJob)) return
+    let active = true
+    let timer
+    async function checkJob() {
+      try {
+        const job = await getProcessingJob(activeJob.job_id)
+        if (!active) return
+        if (!isPending(job)) {
+          setActiveJob(job)
+          await loadJobResult(job)
+          return
+        }
+      } catch (error) {
+        if (!active) return
+        notify?.(error?.response?.data?.error?.message || "Unable to check processing job status", "error")
+      }
+      if (active) timer = setTimeout(checkJob, 900)
+    }
+    timer = setTimeout(checkJob, 900)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [activeJob, vectorOnly])
+
   const handleRun = async () => {
     const payload = buildPayload()
     if (!payload) return
@@ -221,19 +267,9 @@ export default function DockedProcessingToolbox({
     try {
       const job = await executeProcessingJob(payload)
       setActiveJob(job)
-      if (job?.job_id) {
-        const logsRes = await getProcessingJobLogs(job.job_id).catch(() => ({ logs: [] }))
-        setJobLogs(logsRes?.logs || [])
-        if (selectedAlg.algorithm_id === "topology") {
-          const errRes = await getTopologyErrors(job.job_id).catch(() => ({ errors: [] }))
-          setTopologyErrors(errRes?.errors || [])
-        }
-      }
-      refreshHistory()
-      onJobCompleted?.(job)
-      notify?.(`${selectedAlg.name} finished (${job?.status || "done"})`)
+      if (!vectorOnly || !isPending(job)) await loadJobResult(job)
     } catch (err) {
-      notify?.(err?.response?.data?.error?.message || "Processing failed")
+      notify?.(err?.response?.data?.error?.message || "Processing failed", "error")
     } finally {
       setRunning(false)
     }
@@ -293,7 +329,8 @@ export default function DockedProcessingToolbox({
             <History className="size-3.5 shrink-0" />
             <span className="text-[11px] font-semibold tracking-wide">History</span>
           </button>
-          <button
+          {!vectorOnly && (
+            <button
             type="button"
             onClick={() => onChangeDockTab?.("symbology")}
             className={`px-2.5 py-1 rounded-[5px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
@@ -305,6 +342,7 @@ export default function DockedProcessingToolbox({
             <Palette className="size-3.5 shrink-0" />
             <span className="text-[11px] font-semibold tracking-wide">Style</span>
           </button>
+          )}
         </div>
 
         {onCollapse && (
@@ -344,7 +382,7 @@ export default function DockedProcessingToolbox({
                     <Loader2 className="size-4 animate-spin text-[#3ecf8e]" /> Loading algorithms…
                   </div>
                 ) : (
-                  CATEGORY_BUCKETS.map((cat) => {
+                  (vectorOnly ? VECTOR_CATEGORIES : CATEGORY_BUCKETS).map((cat) => {
                     const items = cat.ids
                       .map((id) => algById.get(id))
                       .filter(Boolean)
@@ -416,6 +454,7 @@ export default function DockedProcessingToolbox({
                 <button
                   type="button"
                   onClick={() => setSelectedAlg(null)}
+                  disabled={vectorOnly && (running || isPending(activeJob))}
                   className="inline-flex items-center gap-1 text-[10.5px] text-neutral-500 hover:text-[#3ecf8e] mb-1 cursor-pointer"
                 >
                   <ArrowLeft className="size-3" /> All Algorithms
@@ -505,7 +544,7 @@ export default function DockedProcessingToolbox({
                   <button
                     type="button"
                     onClick={handleValidate}
-                    disabled={running}
+                    disabled={running || (vectorOnly && isPending(activeJob))}
                     className="px-2.5 h-7 rounded-[4px] border border-neutral-300 dark:border-[#383838] text-[11px] font-medium hover:bg-neutral-100 dark:hover:bg-[#2c2c2c] cursor-pointer"
                   >
                     Validate
@@ -513,7 +552,7 @@ export default function DockedProcessingToolbox({
                   <button
                     type="button"
                     onClick={handleRun}
-                    disabled={running}
+                    disabled={running || (vectorOnly && isPending(activeJob))}
                     className="flex-1 h-7 px-3 rounded-[4px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#141414] text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
                   >
                     {running ? <Loader2 className="size-3.5 animate-spin" /> : <Play className="size-3.5" />}

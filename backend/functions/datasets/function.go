@@ -2,6 +2,7 @@ package datasets
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -147,7 +148,11 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request, datasetID strin
 	}
 
 	if err := h.datasetService.DeleteDataset(sessionID, datasetID); err != nil {
-		models.WriteError(w, http.StatusNotFound, "DATASET_NOT_FOUND", "Dataset not found", nil, nil)
+		if errors.Is(err, repository.ErrDatasetNotFound) || errors.Is(err, repository.ErrSessionNotFound) {
+			models.WriteError(w, http.StatusNotFound, "DATASET_NOT_FOUND", "Dataset not found", nil, nil)
+		} else {
+			models.WriteError(w, http.StatusInternalServerError, "CLEANUP_FAILED", "Dataset source files could not be removed", nil, nil)
+		}
 		return
 	}
 

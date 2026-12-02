@@ -148,7 +148,7 @@ func (s *ExportService) GenerateViewscapeExport(
 	mode ViewscapeExportMode,
 ) (string, string, error) {
 	primaryDs, err := s.repo.GetDataset(sessionID, primaryDatasetID)
-	if err != nil || primaryDs == nil {
+	if err != nil || primaryDs == nil || primaryDs.IsOverlaySource() {
 		return "", "", fmt.Errorf("DATASET_NOT_FOUND: Primary dataset not found: %w", err)
 	}
 
@@ -168,13 +168,13 @@ func (s *ExportService) GenerateViewscapeExport(
 	allDatasets, _ := s.repo.ListDatasets(sessionID)
 	datasetMap := make(map[string]*models.Dataset)
 	for _, ds := range allDatasets {
-		if ds != nil {
+		if ds != nil && !ds.IsOverlaySource() {
 			datasetMap[ds.ID] = ds
 		}
 	}
 	if s.repo != nil {
 		for _, ds := range s.repo.ListAllDatasets() {
-			if ds != nil {
+			if ds != nil && !ds.IsOverlaySource() {
 				if _, ok := datasetMap[ds.ID]; !ok {
 					datasetMap[ds.ID] = ds
 				}
@@ -363,6 +363,7 @@ func (s *ExportService) GenerateViewscapeExport(
 			}
 		}
 	}
+	gisLayers = visibleMainMapLayers(gisLayers)
 	sort.Slice(gisLayers, func(i, j int) bool {
 		return gisLayers[i].DisplayOrder < gisLayers[j].DisplayOrder
 	})
@@ -394,7 +395,7 @@ func (s *ExportService) GenerateViewscapeExport(
 	var rasterDatasets []*models.Dataset
 	var vectorDatasets []*models.Dataset
 	for _, ds := range allDatasets {
-		if ds == nil {
+		if ds == nil || ds.IsOverlaySource() {
 			continue
 		}
 		if len(selectedSet) > 0 && !selectedSet[ds.ID] {

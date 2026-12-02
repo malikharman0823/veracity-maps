@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -63,6 +64,21 @@ func (s *DatasetService) SetGISService(gs *GISService) {
 }
 
 func (s *DatasetService) HandleUpload(sessionID string, fileHeader *multipart.FileHeader) (*models.Dataset, error) {
+	return s.handleUpload(sessionID, fileHeader, false)
+}
+
+var ErrInvalidOverlayUpload = errors.New("file is not a supported overlay")
+
+func (s *DatasetService) HandleOverlayUpload(sessionID string, fileHeader *multipart.FileHeader) (*models.Dataset, error) {
+	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	if (ext != ".geojson" && ext != ".gpkg" && ext != ".kml") ||
+		!filepath.IsLocal(fileHeader.Filename) || strings.ContainsAny(fileHeader.Filename, "/\\:") || fileHeader.Size == 0 {
+		return nil, ErrInvalidOverlayUpload
+	}
+	return s.handleUpload(sessionID, fileHeader, true)
+}
+
+func (s *DatasetService) handleUpload(sessionID string, fileHeader *multipart.FileHeader, overlay bool) (*models.Dataset, error) {
 	if _, err := s.repo.GetSession(sessionID); err != nil {
 		return nil, repository.ErrSessionNotFound
 	}
@@ -131,14 +147,27 @@ func (s *DatasetService) HandleUpload(sessionID string, fileHeader *multipart.Fi
 	case ".dxf":
 		return s.ConvertCadDxfToDataset(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash)
 	case ".gpkg", ".shp", ".geojson", ".json", ".kml", ".osm":
-		return s.handleVectorDataset(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash, SupportedVectorExtensions[ext])
+		return s.handleVectorDataset(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash, SupportedVectorExtensions[ext], overlay)
 	default:
 		return s.handleRawRasterDataset(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash, SupportedRasterExtensions[ext])
 	}
 }
 
-func (s *DatasetService) handleVectorDataset(sessionID, datasetID, datasetDir, destPath, filename string, size int64, fileHash, contentType string) (*models.Dataset, error) {
-	layers, driver, err := gis.InspectVectorDatasetFile(destPath)
+func (s *DatasetService) handleVectorDataset(sessionID, datasetID, datasetDir, destPath, filename string, size int64, fileHash, contentType string, overlay bool) (*models.Dataset, error) {
+	inspect := gis.InspectVectorDatasetFile
+	if overlay {
+		inspect = gis.InspectOverlayDatasetFile
+	}
+	layers, driver, err := inspect(destPath)
+	if overlay && (err != nil || len(layers) == 0) {
+		if cleanupErr := storage.SafeRemoveAll(datasetDir); cleanupErr != nil {
+			return nil, cleanupErr
+		}
+		if errors.Is(err, gis.ErrOverlayBridgeUnavailable) {
+			return nil, err
+		}
+		return nil, ErrInvalidOverlayUpload
+	}
 	if err != nil {
 		// Fallback metadata when GDAL driver is unavailable for KML/OSM/GPKG in minimal env
 		driver = strings.TrimPrefix(strings.ToUpper(filepath.Ext(filename)), ".")
@@ -176,10 +205,13 @@ func (s *DatasetService) handleVectorDataset(sessionID, datasetID, datasetDir, d
 		"bounds":        boundsMap,
 		"layers":        layers,
 	}
+	if overlay {
+		extractedMeta[models.OverlayWorkspaceMetadata] = true
+	}
 
 	tileStatus := "not_started"
 	tilePath := ""
-	if strings.EqualFold(filepath.Ext(filename), ".gpkg") && featureCount <= 5000 {
+	if !overlay && strings.EqualFold(filepath.Ext(filename), ".gpkg") && featureCount <= 5000 {
 		vtRoot := filepath.Join(datasetDir, "vector_tiles")
 		if vtRes, vtErr := gis.ConvertDatasetToVectorTiles(destPath, vtRoot, nil, 0, 14); vtErr == nil && vtRes != nil && len(vtRes.Layers) > 0 {
 			vtMetaMap := make(map[string]interface{}, len(vtRes.Layers))
@@ -1670,7 +1702,9 @@ func (s *DatasetService) DeleteDataset(sessionID, datasetID string) error {
 
 	datasetDir := filepath.Dir(dataset.StoragePath)
 	if strings.Contains(datasetDir, datasetID) {
-		_ = storage.SafeRemoveAll(datasetDir)
+		if err := storage.SafeRemoveAll(datasetDir); err != nil {
+			return fmt.Errorf("remove dataset source directory: %w", err)
+		}
 	}
 
 	return s.repo.DeleteDataset(sessionID, datasetID)

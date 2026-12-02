@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -47,6 +48,7 @@ type PublishedVectorLayer struct {
 	SourceLayer   string                   `json:"source_layer"`
 	Format        string                   `json:"format"` // "pbf"
 	TileDir       string                   `json:"-"`      // internal disk directory (never exposed in public JSON)
+	GeoJSON       json.RawMessage          `json:"-"`      // live overlay snapshot for local tile rendering
 	TileURL       string                   `json:"tile_url"`
 	MetadataURL   string                   `json:"metadata_url"`
 	SourceCRS     string                   `json:"source_crs"`

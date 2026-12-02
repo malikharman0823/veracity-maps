@@ -20,34 +20,6 @@ export const BASEMAP_ATTRIBUTION =
   import.meta.env.VITE_BASEMAP_ATTRIBUTION || "© OpenStreetMap contributors"
 
 export const SESSION_STORAGE_KEY = "veracity_maps_active_session_id"
-export const AUTH_TOKEN_KEY = "veracity_maps_auth_token"
-
-export function getAuthToken() {
-  try {
-    return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || null
-  } catch {
-    return null
-  }
-}
-
-export function setAuthToken(token) {
-  try {
-    if (token) {
-      localStorage.setItem(AUTH_TOKEN_KEY, token)
-      sessionStorage.setItem(AUTH_TOKEN_KEY, token)
-    } else {
-      localStorage.removeItem(AUTH_TOKEN_KEY)
-      sessionStorage.removeItem(AUTH_TOKEN_KEY)
-    }
-  } catch {
-    // fallback
-  }
-}
-
-export function clearAuthToken() {
-  setAuthToken(null)
-}
-
 export function getActiveSessionId() {
   try {
     return (
@@ -80,16 +52,12 @@ export function clearActiveSessionId() {
   setActiveSessionId(null)
 }
 
-const client = axios.create({ baseURL: API_URL, timeout: 30_000, withCredentials: true })
+const client = axios.create({ baseURL: API_URL, timeout: 30_000 })
 
 client.interceptors.request.use((config) => {
   const sid = getActiveSessionId()
   if (sid) {
     config.headers["X-Session-ID"] = sid
-  }
-  const token = getAuthToken()
-  if (token) {
-    config.headers["Authorization"] = `Bearer ${token}`
   }
   return config
 })
@@ -109,170 +77,6 @@ client.interceptors.response.use(
     return Promise.reject(error)
   }
 )
-
-// --- Authentication APIs ---
-
-export async function sendOtp(email, purpose, name = "") {
-  const payload = { email, purpose }
-  if (name) payload.name = name
-  const response = await client.post("/api/auth/otp/send", payload)
-  return response.data.data
-}
-
-export async function verifyOtp(email, code, purpose, name = "") {
-  const payload = { email, code, purpose }
-  if (name) payload.name = name
-  const response = await client.post("/api/auth/otp/verify", payload)
-  const data = response.data.data
-  if (data?.token) {
-    setAuthToken(data.token)
-  }
-  return data
-}
-
-export async function registerUser(name, email, password) {
-  const response = await client.post("/api/auth/register", { name, email, password })
-  const data = response.data.data
-  if (data?.token) {
-    setAuthToken(data.token)
-  }
-  return data
-}
-
-export async function loginUser(email, password) {
-  const response = await client.post("/api/auth/login", { email, password })
-  const data = response.data.data
-  if (data?.token) {
-    setAuthToken(data.token)
-  }
-  return data
-}
-
-export async function testLogin(email, name = "") {
-  const response = await client.post("/api/auth/test-login", { email, name })
-  const data = response.data.data
-  if (data?.token) {
-    setAuthToken(data.token)
-  }
-  return data
-}
-
-export async function logoutUser() {
-  try {
-    await client.post("/api/auth/logout")
-  } finally {
-    clearAuthToken()
-  }
-  return true
-}
-
-export async function getCurrentUser() {
-  const token = getAuthToken()
-  if (!token) return null
-  const response = await client.get("/api/auth/me")
-  return response.data.data
-}
-
-// --- Project Ownership & Dashboard APIs ---
-
-export async function listUserProjects() {
-  const response = await client.get("/api/projects")
-  return response.data.data?.projects || []
-}
-
-export async function createUserProject(name, description = "") {
-  const response = await client.post("/api/projects", { name, description })
-  return response.data.data
-}
-
-export async function getUserProject(projectId) {
-  const response = await client.get(`/api/projects/${encodeURIComponent(projectId)}`)
-  return response.data.data
-}
-
-export async function updateUserProject(projectId, { name, description }) {
-  const response = await client.patch(`/api/projects/${encodeURIComponent(projectId)}`, { name, description })
-  return response.data.data
-}
-
-export async function deleteUserProject(projectId) {
-  const response = await client.delete(`/api/projects/${encodeURIComponent(projectId)}`)
-  return response.data.data
-}
-
-// --- Project Sharing & Collaboration APIs ---
-
-export async function listSharedProjects() {
-  const response = await client.get("/api/projects/shared")
-  return response.data.data?.shared_projects || []
-}
-
-export async function leaveSharedProject(projectId) {
-  const response = await client.post(`/api/projects/${encodeURIComponent(projectId)}/leave`)
-  return response.data.data
-}
-
-export async function listUserInvitations() {
-  const response = await client.get("/api/projects/invitations")
-  return response.data.data?.invitations || []
-}
-
-export async function respondToInvitation(invitationId, accept) {
-  const response = await client.post(`/api/projects/invitations/${encodeURIComponent(invitationId)}/respond`, {
-    accept: !!accept,
-  })
-  return response.data.data
-}
-
-export async function shareProject(projectId, email, role = "viewer") {
-  const response = await client.post(`/api/projects/${encodeURIComponent(projectId)}/share`, {
-    email,
-    role,
-  })
-  return response.data.data
-}
-
-export async function listProjectMembers(projectId) {
-  const response = await client.get(`/api/projects/${encodeURIComponent(projectId)}/members`)
-  return response.data.data?.members || []
-}
-
-export async function updateProjectMemberRole(projectId, memberId, role) {
-  const response = await client.patch(
-    `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberId)}`,
-    { role }
-  )
-  return response.data.data
-}
-
-export async function removeProjectMember(projectId, memberId) {
-  const response = await client.delete(
-    `/api/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberId)}`
-  )
-  return response.data.data
-}
-
-export async function listProjectActivities(projectId) {
-  const response = await client.get(`/api/projects/${encodeURIComponent(projectId)}/activities`)
-  return response.data.data?.activities || []
-}
-
-// --- Unified Invitations API ---
-
-export async function listAllInvitations() {
-  const response = await client.get("/api/invitations")
-  return response.data.data || { project_invitations: [], total: 0 }
-}
-
-export async function acceptInvitation(invitationId) {
-  const response = await client.post(`/api/invitations/${encodeURIComponent(invitationId)}/accept`)
-  return response.data.data
-}
-
-export async function rejectInvitation(invitationId) {
-  const response = await client.post(`/api/invitations/${encodeURIComponent(invitationId)}/reject`)
-  return response.data.data
-}
 
 export async function createSession() {
   const response = await client.post("/sessions")
@@ -363,20 +167,6 @@ export async function deleteSession(sessionId) {
   return true
 }
 
-export async function getSessionMapConfig(sessionId) {
-  const sid = sessionId || getActiveSessionId()
-  if (!sid) return null
-  const response = await client.get(`/sessions/${encodeURIComponent(sid)}/map-config`)
-  return response.data.data
-}
-
-export async function saveSessionMapConfig(sessionId, configuration) {
-  const sid = sessionId || getActiveSessionId()
-  if (!sid) return null
-  const response = await client.put(`/sessions/${encodeURIComponent(sid)}/map-config`, configuration)
-  return response.data.data
-}
-
 let ensureSessionPromise = null
 let lastVerifiedSessionId = null
 let lastVerifiedAt = 0
@@ -427,6 +217,32 @@ export async function ensureActiveSession() {
 export async function listDatasets(signal) {
   const response = await client.get("/datasets", { signal })
   return response.data.data.datasets
+}
+
+let workspaceConfigurationWrites = Promise.resolve()
+
+export async function getWorkspaceConfiguration(signal) {
+  await workspaceConfigurationWrites
+  const response = await client.get("/api/workspace", { signal })
+  return response.data.data
+}
+
+export function patchWorkspaceConfiguration(configuration) {
+  const sessionId = getActiveSessionId()
+  const write = workspaceConfigurationWrites.then(async () => {
+    if (sessionId !== getActiveSessionId()) return
+    const response = await client.patch("/api/workspace", { configuration })
+    return response.data.data
+  })
+  workspaceConfigurationWrites = write.catch(() => undefined)
+  return write
+}
+
+export async function clearWorkspace() {
+  await workspaceConfigurationWrites
+  const response = await client.delete("/api/workspace")
+  clearActiveSessionId()
+  return response.data.data
 }
 
 export async function getDataset(datasetId, signal) {
@@ -1264,214 +1080,6 @@ export async function generateDatasetMbtiles(datasetId, resampling = "") {
   return response.data.data
 }
 
-// -------------------------------------------------------------
-// Saved Configurations API
-// -------------------------------------------------------------
-
-// -------------------------------------------------------------
-// User Profile & Profile Dashboard API
-// -------------------------------------------------------------
-
-export async function getProfileDashboard() {
-  const response = await client.get("/api/profile/dashboard")
-  return response.data.data
-}
-
-export async function getProfile() {
-  const response = await client.get("/api/profile")
-  return response.data.data
-}
-
-export async function updateProfileName(fullName) {
-  const response = await client.patch("/api/profile", { full_name: fullName })
-  return response.data.data
-}
-
-export async function listProfileFiles() {
-  const response = await client.get("/api/profile/files")
-  return response.data.data?.files || []
-}
-
-export async function deleteProfileFile(fileId) {
-  const response = await client.delete(`/api/profile/files/${encodeURIComponent(fileId)}`)
-  return response.data.data
-}
-
-// -------------------------------------------------------------
-// Personal Maps & Map Sharing API
-// Architecture: User -> Personal Dashboard -> My Maps -> Share Map -> Shared With Me
-// -------------------------------------------------------------
-
-// Maps CRUD
-export async function listMaps() {
-  const response = await client.get("/api/maps")
-  return response.data.data
-}
-
-export async function createMap(name, description = "") {
-  const response = await client.post("/api/maps", { name, description })
-  return response.data.data
-}
-
-export async function getMap(mapId) {
-  const response = await client.get(`/api/maps/${encodeURIComponent(mapId)}`)
-  return response.data.data
-}
-
-export async function updateMap(mapId, name, description = "") {
-  const response = await client.put(`/api/maps/${encodeURIComponent(mapId)}`, { name, description })
-  return response.data.data
-}
-
-export async function deleteMap(mapId) {
-  const response = await client.delete(`/api/maps/${encodeURIComponent(mapId)}`)
-  return response.data.data
-}
-
-// Recent & Saved Maps
-export async function recordRecentMap(mapId, action = "opened", workSummary = "") {
-  const response = await client.post(`/api/maps/${encodeURIComponent(mapId)}/recent`, {
-    action,
-    work_summary: workSummary,
-  })
-  return response.data.data
-}
-
-export async function saveMapToSaved(mapId, notes = "") {
-  const response = await client.post(`/api/maps/${encodeURIComponent(mapId)}/saved`, { notes })
-  return response.data.data
-}
-
-export async function removeSavedMap(mapId) {
-  const response = await client.delete(`/api/maps/${encodeURIComponent(mapId)}/saved`)
-  return response.data.data
-}
-
-// Single-Editor Locks
-export async function acquireMapLock(mapId) {
-  const response = await client.post(`/api/maps/${encodeURIComponent(mapId)}/lock`)
-  return response.data.data
-}
-
-export async function renewMapLock(mapId) {
-  const response = await client.post(`/api/maps/${encodeURIComponent(mapId)}/lock/renew`)
-  return response.data.data
-}
-
-export async function releaseMapLock(mapId) {
-  const response = await client.delete(`/api/maps/${encodeURIComponent(mapId)}/lock`)
-  return response.data.data
-}
-
-export async function getMapLock(mapId) {
-  const response = await client.get(`/api/maps/${encodeURIComponent(mapId)}/lock`)
-  return response.data.data
-}
-
-// Map Configuration & Revisions
-export async function createMapFromConfiguration(payload) {
-  const response = await client.post("/api/maps/from-configuration", payload)
-  return response.data.data
-}
-
-export async function saveMapConfig(mapId, config, description = "", expectedRevision = 0) {
-  const response = await client.post(`/api/maps/${encodeURIComponent(mapId)}/save`, {
-    configuration: config,
-    description,
-    expected_revision: expectedRevision,
-  })
-  return response.data.data
-}
-
-export async function listMapRevisions(mapId) {
-  const response = await client.get(`/api/maps/${encodeURIComponent(mapId)}/revisions`)
-  return response.data.data?.revisions || []
-}
-
-export async function restoreMapRevision(mapId, revisionId) {
-  const response = await client.post(
-    `/api/maps/${encodeURIComponent(mapId)}/revisions/${encodeURIComponent(revisionId)}/restore`
-  )
-  return response.data.data
-}
-
-// User Files (Personal Storage)
-export async function listUserFiles() {
-  const response = await client.get("/api/user/files")
-  return response.data.data?.files || []
-}
-
-export async function deleteUserFile(fileId) {
-  const response = await client.delete(`/api/user/files/${encodeURIComponent(fileId)}`)
-  return response.data.data
-}
-
-// Email-Based Map Sharing
-export async function inviteToMap(mapId, email, permission = "editor") {
-  const response = await client.post(`/api/maps/${encodeURIComponent(mapId)}/invitations`, {
-    email,
-    permission,
-  })
-  return response.data.data
-}
-
-export async function listMapShares(mapId) {
-  const response = await client.get(`/api/maps/${encodeURIComponent(mapId)}/shares`)
-  return response.data.data
-}
-
-export async function updateMapShare(mapId, shareId, permission) {
-  const response = await client.patch(
-    `/api/maps/${encodeURIComponent(mapId)}/shares/${encodeURIComponent(shareId)}`,
-    { permission }
-  )
-  return response.data.data
-}
-
-export async function revokeMapShare(mapId, shareId) {
-  const response = await client.delete(
-    `/api/maps/${encodeURIComponent(mapId)}/shares/${encodeURIComponent(shareId)}`
-  )
-  return response.data.data
-}
-
-export async function getMapInvitation(token) {
-  const response = await client.get(`/api/map-invitations/${encodeURIComponent(token)}`)
-  return response.data.data
-}
-
-export async function acceptMapInvitation(token) {
-  const response = await client.post(`/api/map-invitations/${encodeURIComponent(token)}/accept`)
-  return response.data.data
-}
-
-export async function declineMapInvitation(token) {
-  const response = await client.post(`/api/map-invitations/${encodeURIComponent(token)}/decline`)
-  return response.data.data
-}
-
-// Secure Shareable Links
-export async function createShareLink(mapId, { permission = "viewer", isPublic = true, expiresInDays = 7 } = {}) {
-  const response = await client.post(`/api/maps/${encodeURIComponent(mapId)}/share-links`, {
-    permission,
-    is_public: isPublic,
-    expires_in_days: expiresInDays,
-  })
-  return response.data.data
-}
-
-export async function listShareLinks(mapId) {
-  const response = await client.get(`/api/maps/${encodeURIComponent(mapId)}/share-links`)
-  return response.data.data?.links || []
-}
-
-export async function revokeShareLink(mapId, linkId) {
-  const response = await client.delete(
-    `/api/maps/${encodeURIComponent(mapId)}/share-links/${encodeURIComponent(linkId)}`
-  )
-  return response.data.data
-}
-
 // --- Combined / Raster / Vector Web Tile Publishing APIs ---
 
 export async function publishWebTileMap(payload) {
@@ -1496,27 +1104,37 @@ export async function getPublishedMap(mapId, token = "") {
   return response.data.data
 }
 
-export async function resolveShareLink(token) {
-  const response = await client.get(`/api/share/${encodeURIComponent(token)}`)
-  return response.data.data
-}
-
-// Compatibility Aliases
-export const listWorkspaceMaps = listMaps
-export const createWorkspaceMap = createMap
-export const getWorkspaceMap = getMap
-export const updateWorkspaceMap = updateMap
-export const deleteWorkspaceMap = deleteMap
-export const saveWorkspaceMapConfig = saveMapConfig
-export const listWorkspaceMapRevisions = listMapRevisions
-export const listWorkspaceFiles = listUserFiles
-export const deleteWorkspaceFile = deleteUserFile
-
 // ============================================================================
 // PHASE 1 GIS FOUNDATION APIs (MODULES A - G)
 // ============================================================================
 
 // Module A — Advanced Layer Manager
+export async function listOverlays() {
+  const response = await client.get("/api/overlays")
+  return response.data.data
+}
+
+export async function importOverlay(file, onUploadProgress) {
+  const body = new FormData()
+  body.append("file", file)
+  const response = await client.post("/api/overlays/import", body, {
+    timeout: 10 * 60_000,
+    onUploadProgress,
+  })
+  return response.data.data
+}
+
+export async function setOverlayMapMembership(layerId, added) {
+  const url = `/api/overlays/${encodeURIComponent(layerId)}/map`
+  const response = added ? await client.post(url) : await client.delete(url)
+  return response.data.data
+}
+
+export async function deleteOverlay(layerId) {
+  const response = await client.delete(`/api/overlays/${encodeURIComponent(layerId)}`)
+  return response.data.data
+}
+
 export async function getMapLayers(mapId) {
   const response = await client.get(`/api/maps/${encodeURIComponent(mapId)}/layers`)
   return response.data.data
@@ -1584,7 +1202,7 @@ export async function deleteLayerGroup(groupId) {
 }
 
 // Module B — Vector Editing
-export async function getLayerFeatures(layerId, { bbox, limit } = {}) {
+export async function getLayerFeatures(layerId, { bbox, limit, signal } = {}) {
   const params = {}
   if (Array.isArray(bbox) && bbox.length === 4) {
     params.bbox = bbox.join(",")
@@ -1594,6 +1212,7 @@ export async function getLayerFeatures(layerId, { bbox, limit } = {}) {
   }
   const response = await client.get(`/api/layers/${encodeURIComponent(layerId)}/features`, {
     params,
+    signal,
     timeout: 5 * 60_000,
   })
   return response.data.data
@@ -1652,8 +1271,8 @@ export async function getLayerAttributeTable(layerId, params = {}) {
   return response.data.data
 }
 
-export async function filterLayerAttributes(layerId, payload) {
-  const response = await client.post(`/api/layers/${encodeURIComponent(layerId)}/attributes/filter`, payload)
+export async function filterLayerAttributes(layerId, payload, signal) {
+  const response = await client.post(`/api/layers/${encodeURIComponent(layerId)}/attributes/filter`, payload, { signal })
   return response.data.data
 }
 
@@ -2236,6 +1855,16 @@ export async function runTerrainContours(payload) {
   return response.data.data
 }
 
+export async function runTerrainSlope(payload) {
+  const response = await client.post("/api/terrain/slope", payload)
+  return response.data.data
+}
+
+export async function runTerrainAspect(payload) {
+  const response = await client.post("/api/terrain/aspect", payload)
+  return response.data.data
+}
+
 export async function downloadTerrainJobOutput(jobId, format = "geotiff") {
   const response = await client.get(
     `/api/terrain/jobs/${encodeURIComponent(jobId)}/download`,
@@ -2244,6 +1873,42 @@ export async function downloadTerrainJobOutput(jobId, format = "geotiff") {
       responseType: "blob",
     }
   )
+  return response.data
+}
+
+export async function exportMTMapPackage(payload = {}) {
+  const response = await client.post("/api/export/mtmap", payload, {
+    responseType: "blob",
+  })
+  const disp = response.headers?.["content-disposition"] || ""
+  const match = disp.match(/filename="?([^"]+)"?/i)
+  return {
+    blob: response.data,
+    filename: match ? match[1] : "veracity_map.mtmap",
+  }
+}
+
+export async function openMTMapPackage(file) {
+  const form = new FormData()
+  form.append("file", file)
+  const response = await client.post("/api/maps/open", form, {
+    headers: { "Content-Type": "multipart/form-data" },
+  })
+  return response.data.data
+}
+
+export async function publishSharedMap(payload = {}) {
+  const response = await client.post("/api/publish", payload)
+  return response.data.data
+}
+
+export async function deleteSharedMap(shareId) {
+  const response = await client.delete(`/api/publish/${encodeURIComponent(shareId)}`)
+  return response.data.data
+}
+
+export async function getSharedMapManifest(shareId) {
+  const response = await client.get(`/shared/${encodeURIComponent(shareId)}`)
   return response.data
 }
 

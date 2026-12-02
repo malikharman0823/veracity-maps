@@ -2,12 +2,10 @@ import React from "react"
 import { Link } from "react-router-dom"
 import { SidebarTrigger, SidebarContext } from "@/components/ui/sidebar"
 import { Separator } from "@/components/ui/separator"
-import { User, ChevronRight } from "lucide-react"
+import { ChevronRight } from "lucide-react"
 import ThemeToggle from "./ThemeToggle"
-import { useAuth } from "../context/AuthContext"
 
 export default function TopHeader({ breadcrumbs = [], actions }) {
-  const { user } = useAuth() || {}
   const hasSidebar = React.useContext(SidebarContext)
 
   return (
@@ -57,13 +55,7 @@ export default function TopHeader({ breadcrumbs = [], actions }) {
         {actions}
         <ThemeToggle />
         <div className="h-4 w-px bg-neutral-200 dark:bg-[#2e2e2e] mx-1 hidden sm:block"></div>
-        <Link
-          to="/dashboard"
-          className="h-8 w-8 rounded-full bg-neutral-100 dark:bg-[#202020] border border-neutral-200 dark:border-[#2e2e2e] flex items-center justify-center text-neutral-600 dark:text-neutral-300 text-xs font-semibold shadow-xs hover:border-[#3ecf8e] hover:text-[#3ecf8e] transition-colors cursor-pointer"
-          title={user?.name ? `${user.name} - Personal Dashboard` : "Personal Dashboard"}
-        >
-          {user?.name ? user.name.charAt(0).toUpperCase() : <User className="size-4" />}
-        </Link>
+        <Link to="/" className="text-xs font-medium">Map Workspace</Link>
       </div>
     </header>
   )

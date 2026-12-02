@@ -52,7 +52,7 @@ with rasterio.open(
 	}
 }
 
-func waitForTerrainJob(t *testing.T, client *http.Client, baseURL, token, sessionID string, resp *http.Response, body []byte) (string, string, map[string]interface{}, string) {
+func waitForTerrainJob(t *testing.T, client *http.Client, baseURL, token, sessionID string, _ *http.Response, body []byte) (string, string, map[string]interface{}, string) {
 	t.Helper()
 	var parsed struct {
 		Data struct {
@@ -429,4 +429,107 @@ func TestTerrainAnalysis_PNGAndJPGReconstruction(t *testing.T) {
 			t.Fatalf("expected Mode C without overlapping images/COLMAP to fail with descriptive limitation, got: %s", string(mBody))
 		}
 	})
+}
+
+func TestTerrainSlopeAndAspectOverlays(t *testing.T) {
+	server, _, _, _ := setupPersonalMapTestServer(t)
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	aliceToken, _ := registerAndLoginUser(t, server.URL, "alice-slope@example.com", "Alice Slope")
+	_, sessBytes := doGISRequest(t, client, "POST", server.URL+"/api/sessions", aliceToken, "", nil)
+	var sess struct {
+		Data struct {
+			SessionID string `json:"session_id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(sessBytes, &sess)
+	sessionID := sess.Data.SessionID
+
+	_, mBytes := doGISRequest(t, client, "POST", server.URL+"/api/maps", aliceToken, sessionID, map[string]interface{}{
+		"name": "Slope Aspect Map",
+	})
+	var mData struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(mBytes, &mData)
+	mapID := mData.Data.ID
+
+	demPath := filepath.Join(t.TempDir(), "slope_dem.tif")
+	createSyntheticDEMGeoTIFF(t, demPath)
+	demDsID := uploadBinaryFile(t, client, server.URL, aliceToken, sessionID, demPath, "image/tiff")
+
+	rgbDsID := uploadTestPNGDataset(t, client, server.URL, aliceToken, sessionID, "ordinary_rgb.png")
+
+	// 1. Ordinary RGB image rejected for strict DEM slope/aspect
+	rejResp, rejBody := doGISRequest(t, client, "POST", server.URL+"/api/terrain/slope", aliceToken, sessionID, map[string]interface{}{
+		"map_id":            mapID,
+		"raster_dataset_id": rgbDsID,
+		"sync":              true,
+	})
+	if rejResp.StatusCode == http.StatusOK || rejResp.StatusCode == http.StatusAccepted {
+		t.Fatalf("expected ordinary RGB image to be rejected for slope, got %d (%s)", rejResp.StatusCode, string(rejBody))
+	}
+
+	// 2. Valid DEM produces simplified polygonized Slope GeoJSON with required properties
+	sResp, sBody := doGISRequest(t, client, "POST", server.URL+"/api/terrain/slope", aliceToken, sessionID, map[string]interface{}{
+		"map_id":            mapID,
+		"raster_dataset_id": demDsID,
+		"units":             "degrees",
+		"output_name":       "DEM Slope Zones",
+		"sync":              true,
+	})
+	if sResp.StatusCode != http.StatusOK && sResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("slope request failed (%d): %s", sResp.StatusCode, string(sBody))
+	}
+	_, sStatus, _, sRaw := waitForTerrainJob(t, client, server.URL, aliceToken, sessionID, sResp, sBody)
+	if sStatus != "completed" {
+		t.Fatalf("expected completed slope job, got %s (%s)", sStatus, sRaw)
+	}
+	var sJob struct {
+		Data struct {
+			OutputConfig map[string]interface{} `json:"output_config"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal([]byte(sRaw), &sJob)
+	sOutLayerID, _ := sJob.Data.OutputConfig["output_layer_id"].(string)
+	if sOutLayerID == "" {
+		t.Fatalf("expected output_layer_id for slope layer: %s", sRaw)
+	}
+	_, fBody := doGISRequest(t, client, "GET", server.URL+"/api/layers/"+sOutLayerID+"/features", aliceToken, sessionID, nil)
+	fStr := string(fBody)
+	if !strings.Contains(fStr, `"slope_class"`) || !strings.Contains(fStr, `"min_slope"`) || !strings.Contains(fStr, `"mean_slope"`) {
+		t.Fatalf("expected slope_class, min_slope, mean_slope in slope features, got: %s", fStr)
+	}
+
+	// 3. Valid DEM produces simplified polygonized Aspect GeoJSON with required properties
+	aResp, aBody := doGISRequest(t, client, "POST", server.URL+"/api/terrain/aspect", aliceToken, sessionID, map[string]interface{}{
+		"map_id":            mapID,
+		"raster_dataset_id": demDsID,
+		"output_name":       "DEM Aspect Zones",
+		"sync":              true,
+	})
+	if aResp.StatusCode != http.StatusOK && aResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("aspect request failed (%d): %s", aResp.StatusCode, string(aBody))
+	}
+	_, aStatus, _, aRaw := waitForTerrainJob(t, client, server.URL, aliceToken, sessionID, aResp, aBody)
+	if aStatus != "completed" {
+		t.Fatalf("expected completed aspect job, got %s (%s)", aStatus, aRaw)
+	}
+	var aJob struct {
+		Data struct {
+			OutputConfig map[string]interface{} `json:"output_config"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal([]byte(aRaw), &aJob)
+	aOutLayerID, _ := aJob.Data.OutputConfig["output_layer_id"].(string)
+	if aOutLayerID == "" {
+		t.Fatalf("expected output_layer_id for aspect layer: %s", aRaw)
+	}
+	_, afBody := doGISRequest(t, client, "GET", server.URL+"/api/layers/"+aOutLayerID+"/features", aliceToken, sessionID, nil)
+	afStr := string(afBody)
+	if !strings.Contains(afStr, `"aspect_direction"`) || !strings.Contains(afStr, `"aspect_degrees"`) || !strings.Contains(afStr, `"aspect_class"`) {
+		t.Fatalf("expected aspect_direction, aspect_degrees, aspect_class in aspect features, got: %s", afStr)
+	}
 }

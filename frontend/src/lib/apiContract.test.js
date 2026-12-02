@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 
 const apiSource = readFileSync(new URL("../api.js", import.meta.url), "utf8")
-const routerSource = readFileSync(
-  new URL("../../../backend/api/router.go", import.meta.url),
-  "utf8"
-)
+const readRouter = (file) => readFileSync(new URL(`../../../backend/api/${file}`, import.meta.url), "utf8")
+const standaloneRouter = readRouter("standalone.go")
+const overlayMount = standaloneRouter.match(/strings\.TrimPrefix\(path, "([^"]+)"\)\)/)?.[1]
+const overlayRoutes = [...readRouter("overlays.go").matchAll(/path == "(\/[^"]+)"/g)]
+  .map(([, route]) => `${overlayMount}${route}`)
+const routerSource = [readRouter("router.go"), standaloneRouter, ...overlayRoutes].join("\n")
 
 function clientRequests(source) {
   const requests = []

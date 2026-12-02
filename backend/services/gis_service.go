@@ -36,6 +36,18 @@ func (s *GISService) GetGISRepo() repository.GISRepo {
 	return s.gisRepo
 }
 
+type temporaryGISWorkspaceKey struct{}
+
+// WithTemporaryGISWorkspace scopes overlay access for standalone requests.
+func WithTemporaryGISWorkspace(ctx context.Context, workspaceID string) context.Context {
+	return context.WithValue(ctx, temporaryGISWorkspaceKey{}, workspaceID)
+}
+
+func isForeignTemporaryGISMap(ctx context.Context, mapID string) bool {
+	owner, standalone := ctx.Value(temporaryGISWorkspaceKey{}).(string)
+	return standalone && owner != mapID && strings.HasPrefix(mapID, "sess_")
+}
+
 // checkMapAccess verifies that userID has at least read (requireEdit=false) or edit (requireEdit=true) access to mapID.
 func (s *GISService) checkMapAccess(ctx context.Context, mapID, userID string, requireEdit bool) (*models.Map, error) {
 	if mapID == "" || s.mapRepo == nil {
@@ -63,6 +75,9 @@ func (s *GISService) checkLayerAccess(ctx context.Context, layerID, userID strin
 	if err != nil {
 		return nil, err
 	}
+	if owner, standalone := ctx.Value(temporaryGISWorkspaceKey{}).(string); standalone && layer.IsOverlayWorkspaceLayer() && layer.MapID != owner {
+		return nil, models.ErrLayerNotFound
+	}
 	if layer.MapID != "" && userID != "" {
 		if _, err := s.checkMapAccess(ctx, layer.MapID, userID, requireEdit); err != nil {
 			return nil, err
@@ -79,6 +94,9 @@ func (s *GISService) checkLayerAccess(ctx context.Context, layerID, userID strin
 // ============================================================================
 
 func (s *GISService) CreateLayer(ctx context.Context, userID string, req models.CreateLayerRequest) (*models.MapLayer, error) {
+	if isForeignTemporaryGISMap(ctx, req.MapID) {
+		return nil, models.ErrMapNotFound
+	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -91,6 +109,9 @@ func (s *GISService) CreateLayer(ctx context.Context, userID string, req models.
 }
 
 func (s *GISService) GetLayers(ctx context.Context, mapID, userID string) ([]*models.MapLayer, []*models.LayerGroup, error) {
+	if isForeignTemporaryGISMap(ctx, mapID) {
+		return nil, nil, models.ErrMapNotFound
+	}
 	if mapID != "" && userID != "" {
 		if _, err := s.checkMapAccess(ctx, mapID, userID, false); err != nil {
 			return nil, nil, err
@@ -107,6 +128,7 @@ func (s *GISService) GetLayers(ctx context.Context, mapID, userID string) ([]*mo
 	if layers == nil {
 		layers = []*models.MapLayer{}
 	}
+	layers = visibleMainMapLayers(layers)
 	for _, lyr := range layers {
 		s.enrichRasterLayerFromSession(lyr)
 	}
@@ -114,6 +136,16 @@ func (s *GISService) GetLayers(ctx context.Context, mapID, userID string) ([]*mo
 		groups = []*models.LayerGroup{}
 	}
 	return layers, groups, nil
+}
+
+func visibleMainMapLayers(layers []*models.MapLayer) []*models.MapLayer {
+	visible := layers[:0]
+	for _, layer := range layers {
+		if !layer.IsOverlayWorkspaceOnly() {
+			visible = append(visible, layer)
+		}
+	}
+	return visible
 }
 
 func (s *GISService) GetLayer(ctx context.Context, layerID, userID string) (*models.MapLayer, error) {
@@ -289,6 +321,9 @@ func (s *GISService) DeleteLayer(ctx context.Context, layerID, userID string) er
 }
 
 func (s *GISService) ReorderLayers(ctx context.Context, mapID, userID string, req models.ReorderLayersRequest) ([]*models.MapLayer, error) {
+	if isForeignTemporaryGISMap(ctx, mapID) {
+		return nil, models.ErrMapNotFound
+	}
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
@@ -301,6 +336,7 @@ func (s *GISService) ReorderLayers(ctx context.Context, mapID, userID string, re
 		return nil, err
 	}
 	layers, _ := s.gisRepo.GetLayers(ctx, mapID)
+	layers = visibleMainMapLayers(layers)
 	return layers, nil
 }
 

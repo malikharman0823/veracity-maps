@@ -1,3 +1,11 @@
+# Standalone navigation
+
+The root route renders `WorkspacePage`; `HomePage` is the temporary import screen at `/imports`. `WorkspacePage` starts an anonymous processing workspace and supports explicit clearing. Login/register/profile/dashboard/setup pages have been removed after their routes and consumers were retired. Temporary map name, selected dataset, members, camera, layer order and active view are restored through the anonymous configuration API. The root GIS scope stays attached to its session when the selected dataset changes.
+
+See `AUDIT_REPORT.md` and `FINAL_QA_REPORT.md` at the repository root for current status.
+
+---
+
 # Directory: `frontend/src/pages`
 
 Located in [`frontend/src/pages/`](file:///c:/Users/harma/OneDrive/Desktop/veracity-maps/frontend/src/pages)
@@ -10,10 +18,7 @@ This directory contains the top-level route views in the Veracity Maps applicati
 
 | Page Component | Route Path | Responsibility |
 | :--- | :--- | :--- |
-| **`DashboardPage.jsx`** | `/dashboard` | Authenticated user dashboard for owned/shared projects, project invitations, activity, and settings. Collaboration is managed directly through projects; the organization dashboard is removed. |
-| **`HomePage.jsx`** | `/` | Application landing dashboard displaying temporary datasets plus persistent `saved_maps` from `/api/maps`; shared maps appear after the current user saves a revision, while deletion remains owner-only and is not tied to session cleanup. |
-| **`UploadPage.jsx`** | `/upload` | Dedicated file upload interface supporting PNG, JPEG, and multi-file ZIP bundles with a dynamic selected-file preview, real-time validation, and progress feedback. |
-| **`DatasetPage.jsx`** | `/datasets/:id` | Visual Georeferencer Studio. Hosts the dual-pane canvas (source raster on left, reference map on right) for placing, editing, and calculating control points. |
-| **`WorkspacePage.jsx`** | `/workspace` and `/maps/:mapId/edit` | Full-screen interactive map and dataset database view. Saving a standalone workspace creates a persistent personal map and replaces the URL; saving an owned or editor-shared map appends a revision to that same map. |
-| **`DashboardPage.jsx`** | `/dashboard` | Separates owned, shared, recent, and saved map views. Saved Maps includes owned maps plus accessible shared maps with a revision authored by the signed-in user; owner-only actions are hidden for shared entries. |
+| **`HomePage.jsx`** | `/imports` (`/upload` redirects here) | General temporary dataset upload, inspection and removal. |
+| **`OverlaysPage.jsx`** | `/overlays` | GeoJSON/GPKG/KML preparation map, layers, attributes, styles, vector editing and shared main-map references. |
+| **`WorkspacePage.jsx`** | `/`, `/workspace`, `/datasets/:id/workspace` | Main map and records view with temporary configuration restoration. Vector import actions open GIS Overlays. |
 | **`GeoreferencePage.jsx`**| `/datasets/:id/georeference` | Dual-pane Visual Georeferencer view supporting interactive GCP pairing, direct Google Maps `Lat, Lng` placement (Center + Ground Width/Rotation or NW/SE Corners), inline coordinate pairing/editing, live raster preview overlay, and publishing to workspace. |

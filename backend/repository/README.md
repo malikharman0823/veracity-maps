@@ -1,3 +1,14 @@
+# Temporary workspace state
+
+The memory GIS repository stores overlay preparation membership on the layer,
+so main-map add/detach preserves the feature and style records. Partial layer
+reordering swaps the submitted subset within the full map order, preserving
+unrelated layer positions.
+
+`WorkspaceConfiguration` returns detached JSON snapshots; `PatchWorkspaceConfiguration` merges under the session mutex without filesystem persistence. Dataset deletion prunes active primary/member references and its camera. Cleanup retains only dataset/layer identifier ownership until the workspace ends, so deleted resources and history remain reclaimable. Memory GIS, registry, basemap and processing repositories provide scoped reclamation used by the anonymous runtime. Old SQL/account contracts below are compatibility regression context, not application startup requirements.
+
+---
+
 # Package: `repository`
 
 GIS IDs include an atomic sequence number alongside their timestamp and seed.

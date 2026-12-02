@@ -80,13 +80,11 @@ export default function WorkspaceToolbar({
   hasSelection = false,
   hasActiveLayer = false,
   hasGeoreferenceableRaster = false,
-  isLockedByOther = false,
   layout,
   mapViews = [],
   mapViewPrefs = {},
   activeBaseLayer = null,
   // Actions
-  onSave,
   onAddDataset,
   onExport,
   onSelectTool,
@@ -129,7 +127,6 @@ export default function WorkspaceToolbar({
       className="shrink-0 min-h-9 px-2 py-1 bg-neutral-50 dark:bg-[#262626] border-b border-neutral-300 dark:border-[#343434] flex items-center gap-0.5 overflow-x-auto select-none z-30"
     >
       {/* 1. Workspace Operations */}
-      <ToolBtn icon={Save} label="Save Workspace" onClick={onSave} disabled={isLockedByOther} />
       <ToolBtn icon={Plus} label="Add Dataset (Vector / Raster / Base)" shortcut={shortcutFor("add_dataset")} onClick={onAddDataset} />
       <ToolBtn icon={Download} label="Export Workspace" onClick={onExport} />
 

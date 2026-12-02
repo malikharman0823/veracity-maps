@@ -14,6 +14,11 @@ import {
   datasetSourceImageUrl,
 } from "../../api"
 
+function isVisibleVector(layer) {
+  return (!layer.layer_type || layer.layer_type === "vector") &&
+    layer.is_visible !== false && layer.visible !== false
+}
+
 function getVectorTileConfig(layer) {
   const vt = layer?.metadata?.vector_tiles || layer?.rendering_source?.vector_tiles
   if (!vt || !vt.tile_url_template) return null
@@ -68,6 +73,8 @@ export default function MapLibreGISController({
   onFeaturesMutated,
   onControllerActionsReady,
   onOpenInRecords,
+  dockEditingToolbar = false,
+  showIdentifyCard = true,
   notify,
 }) {
   const [internalTool, setInternalTool] = useState("select")
@@ -106,6 +113,15 @@ export default function MapLibreGISController({
     selectedIdsRef.current = selectedFeatureIds
   }, [activeTool, activeLayer, gisLayers, snapEnabled, draftCoords, editingFeature, selectedFeatureIds])
 
+  useEffect(() => {
+    if (!dockEditingToolbar) return
+    setDraftCoords([])
+    setEditingFeature(null)
+    setValidationResult(null)
+    setUndoStack([])
+    setRedoStack([])
+  }, [activeLayer?.layer_id, dockEditingToolbar])
+
   // Re-sync GIS layers whenever MapLibre finishes initial load or switches base layer style
   useEffect(() => {
     if (!map) return
@@ -135,14 +151,15 @@ export default function MapLibreGISController({
   // GeoPackage / MVT vector-tile layers stream directly via MapLibre type:"vector" sources without loading full datasets into memory.
   useEffect(() => {
     let active = true
+    const requests = new AbortController()
     const loadAll = async () => {
       const geojsonVectorLayers = gisLayers.filter(
-        (l) => (l.layer_type === "vector" || !l.layer_type) && !getVectorTileConfig(l)
+        (l) => isVisibleVector(l) && !getVectorTileConfig(l)
       )
       const entries = await Promise.all(
         geojsonVectorLayers.map(async (layer) => {
           try {
-            const fc = await getLayerFeatures(layer.layer_id)
+            const fc = await getLayerFeatures(layer.layer_id, { signal: requests.signal })
             return [layer.layer_id, fc || { type: "FeatureCollection", features: [] }]
           } catch {
             return [layer.layer_id, { type: "FeatureCollection", features: [] }]
@@ -156,6 +173,7 @@ export default function MapLibreGISController({
     loadAll()
     return () => {
       active = false
+      requests.abort()
     }
   }, [gisLayers, featuresRefreshKey])
 
@@ -246,6 +264,8 @@ export default function MapLibreGISController({
       }
 
       if (layer.layer_type && layer.layer_type !== "vector") return
+      if (!isVisibleVector(layer)) return
+
       const srcId = `gis-src-${layer.layer_id}`
       const fillId = `gis-fill-${layer.layer_id}`
       const lineId = `gis-line-${layer.layer_id}`
@@ -496,16 +516,18 @@ export default function MapLibreGISController({
     })
 
     // Remove stale MapLibre layers for deleted GIS layers so deleting one layer preserves all sibling layers cleanly
-    const activeIds = new Set(gisLayers.map((l) => String(l.layer_id)))
-    const styleLayers = map.getStyle()?.layers || []
-    styleLayers.forEach((sl) => {
-      const m = /^gis-(?:fill|line|circle|label|sel|sel-circle|hover-line|hover-circle|raster-lyr)-(.+)$/.exec(sl.id)
-      if (m && !activeIds.has(m[1])) {
-        try {
-          if (map.getLayer(sl.id)) map.removeLayer(sl.id)
-        } catch {}
-      }
-    })
+    const activeIds = new Set(gisLayers.filter(
+      (layer) => layer.layer_type === "raster" || isVisibleVector(layer)
+    ).map((layer) => String(layer.layer_id)))
+    const style = map.getStyle()
+    for (const layer of style.layers || []) {
+      const match = /^gis-(?:fill|line|circle|label|sel-circle|sel|hover-line|hover-circle|raster-lyr)-(.+)$/.exec(layer.id)
+      if (match && !activeIds.has(match[1])) map.removeLayer(layer.id)
+    }
+    for (const sourceId of Object.keys(style.sources || {})) {
+      const match = /^gis-(?:src|raster-src)-(.+)$/.exec(sourceId)
+      if (match && !activeIds.has(match[1])) map.removeSource(sourceId)
+    }
 
     // Enforce adjustable layer rendering hierarchy (Base bottom; Raster <-> Vector swappable; Editing highlights on top)
     const orderedLayers = [...gisLayers].sort((a, b) => (a.display_order ?? 0) - (b.display_order ?? 0))
@@ -1070,9 +1092,7 @@ export default function MapLibreGISController({
       // Identify & Select across ALL visible vector layers (points prioritized over lines & polygons)
       if (tool === "identify" || tool === "select") {
         const allLayers = gisLayersRef.current || []
-        const visibleVectors = allLayers.filter(
-          (l) => (!l.layer_type || l.layer_type === "vector") && l.is_visible !== false && l.visible !== false
-        )
+        const visibleVectors = allLayers.filter(isVisibleVector)
         const queryLayers = [
           ...visibleVectors.map((l) => `gis-circle-${l.layer_id}`),
           ...visibleVectors.map((l) => `gis-line-${l.layer_id}`),
@@ -1087,7 +1107,8 @@ export default function MapLibreGISController({
           const top = rendered[0]
           const rawLayerId = String(top.layer?.id || "").replace(/^gis-(?:fill|line|circle)-/, "")
           const matchedLayer = allLayers.find((l) => String(l.layer_id) === rawLayerId)
-          const origFid = String(top.properties?._source_feature_id || top.properties?.feature_id || top.id || "")
+          const featureId = top.properties?.feature_id || top.id
+          const origFid = String((getVectorTileConfig(matchedLayer) && top.properties?._source_feature_id) || featureId || "")
           const sourceLayer = top.properties?._source_layer || top.sourceLayer || matchedLayer?.metadata?.vector_tiles?.source_layer || matchedLayer?.layer_name || ""
           setIdentifiedFeature({
             layerId: rawLayerId,
@@ -1102,15 +1123,16 @@ export default function MapLibreGISController({
           if (origFid) {
             const multi = tool === "select" && event.originalEvent?.shiftKey
             if (multi) {
-              const cur = selectedIdsRef.current
+              const cur = activeLayerRef.current?.layer_id === rawLayerId ? selectedIdsRef.current : []
               const next = cur.includes(origFid) ? cur.filter((x) => x !== origFid) : [...cur, origFid]
-              onSelectFeatures?.(next)
+              onSelectFeatures?.(next, rawLayerId)
             } else {
-              onSelectFeatures?.([origFid])
+              onSelectFeatures?.([origFid], rawLayerId)
             }
           }
         } else {
           setIdentifiedFeature(null)
+          if (!showIdentifyCard) onSelectFeatures?.([])
         }
         return
       }
@@ -1225,7 +1247,7 @@ export default function MapLibreGISController({
     return () => {
       map.off("click", handleMapClick)
     }
-  }, [map, featuresByLayer])
+  }, [map, featuresByLayer, onSelectFeatures, showIdentifyCard])
 
   // Load selected feature vertices when entering Vertex Editor mode (auto-selects first feature if none selected)
   useEffect(() => {
@@ -1450,9 +1472,7 @@ export default function MapLibreGISController({
     }
 
     const handleMouseMove = (e) => {
-      const visibleVectors = (gisLayers || []).filter(
-        (l) => (!l.layer_type || l.layer_type === "vector") && l.is_visible !== false && l.visible !== false
-      )
+      const visibleVectors = (gisLayers || []).filter(isVisibleVector)
       // Prioritize Point markers, then Lines, then Polygons
       const queryLayerIds = [
         ...visibleVectors.map((l) => `gis-circle-${l.layer_id}`),
@@ -1695,48 +1715,56 @@ export default function MapLibreGISController({
     )
   }
 
+  const editingToolbar = activeLayer?.layer_type === "vector" && (
+    <VectorEditingToolbar
+      activeLayer={activeLayer}
+      activeTool={activeTool}
+      onSelectTool={(tool) => {
+        setActiveTool(tool)
+        setDraftCoords([])
+        setValidationResult(null)
+      }}
+      snapEnabled={snapEnabled}
+      onToggleSnap={() => setSnapEnabled((p) => !p)}
+      selectedFeatureIds={selectedFeatureIds}
+      draftCoordinates={draftCoords}
+      validationResult={validationResult}
+      canUndo={undoStack.length > 0}
+      canRedo={redoStack.length > 0}
+      onUndo={handleUndo}
+      onRedo={handleRedo}
+      onConfirmSaveDraft={handleConfirmSaveDraft}
+      onCancelDraft={() => {
+        setDraftCoords([])
+        setEditingFeature(null)
+        setValidationResult(null)
+        if (activeTool === "vertex") {
+          setActiveTool("select")
+        }
+      }}
+      onDeleteSelected={handleDeleteSelected}
+      onDuplicateSelected={handleDuplicateSelected}
+      onMergeSelected={handleMergeSelected}
+    />
+  )
+
   return (
     <>
       {renderHoverOverlay()}
-      {renderIdentifyCard()}
-      {activeLayer && activeLayer.layer_type === "vector" && (
+      {showIdentifyCard && renderIdentifyCard()}
+      {editingToolbar && (dockEditingToolbar ? (
+        <div className="absolute inset-x-0 top-0 z-30 max-h-28 overflow-auto border-b bg-white/95 p-1 shadow dark:bg-neutral-900/95">
+          {editingToolbar}
+        </div>
+      ) : (
         <DraggableFloatingBar
           storageKey="vector-editing-bar"
           label="Vector Edit"
           defaultStyle={{ top: 12, left: 14 }}
         >
-          <VectorEditingToolbar
-            activeLayer={activeLayer}
-            activeTool={activeTool}
-            onSelectTool={(tool) => {
-              setActiveTool(tool)
-              setDraftCoords([])
-              setValidationResult(null)
-            }}
-            snapEnabled={snapEnabled}
-            onToggleSnap={() => setSnapEnabled((p) => !p)}
-            selectedFeatureIds={selectedFeatureIds}
-            draftCoordinates={draftCoords}
-            validationResult={validationResult}
-            canUndo={undoStack.length > 0}
-            canRedo={redoStack.length > 0}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onConfirmSaveDraft={handleConfirmSaveDraft}
-            onCancelDraft={() => {
-              setDraftCoords([])
-              setEditingFeature(null)
-              setValidationResult(null)
-              if (activeTool === "vertex") {
-                setActiveTool("select")
-              }
-            }}
-            onDeleteSelected={handleDeleteSelected}
-            onDuplicateSelected={handleDuplicateSelected}
-            onMergeSelected={handleMergeSelected}
-          />
+          {editingToolbar}
         </DraggableFloatingBar>
-      )}
+      ))}
     </>
   )
 }

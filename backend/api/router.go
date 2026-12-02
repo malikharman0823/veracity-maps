@@ -23,27 +23,34 @@ import (
 	"github.com/malikharman0823/veracity-maps/models"
 	"github.com/malikharman0823/veracity-maps/repository"
 	"github.com/malikharman0823/veracity-maps/services"
+	"github.com/malikharman0823/veracity-maps/storage"
 )
 
 type Router struct {
-	repo       *repository.SessionRepository
-	authRepo   repository.AuthRepo
-	projRepo   *repository.ProjectRepository
-	middleware *Middleware
-	uploadH    *upload.Handler
-	datasetsH  *datasets.Handler
-	georefH    *georeference.Handler
-	exportH    *export.Handler
-	authH      *auth.Handler
-	projectsH  *projects.Handler
-	profileH   *profile.Handler
-	mapsH      *maps.Handler
-	gisH       *gis.Handler
-	procH      *processing.Handler
-	terrainH   *terrain.Handler
-	baseLayerH *baselayers.Handler
-	wsRegH     *workspaceregistry.Handler
-	publishH   *publish.Handler
+	temporary       *temporaryWorkspaceState
+	standalone      bool
+	storage         *storage.StorageManager
+	maxRequestBytes int64
+	overlayDatasets *services.DatasetService
+	localExportH    *publish.Handler
+	repo            *repository.SessionRepository
+	authRepo        repository.AuthRepo
+	projRepo        *repository.ProjectRepository
+	middleware      *Middleware
+	uploadH         *upload.Handler
+	datasetsH       *datasets.Handler
+	georefH         *georeference.Handler
+	exportH         *export.Handler
+	authH           *auth.Handler
+	projectsH       *projects.Handler
+	profileH        *profile.Handler
+	mapsH           *maps.Handler
+	gisH            *gis.Handler
+	procH           *processing.Handler
+	terrainH        *terrain.Handler
+	baseLayerH      *baselayers.Handler
+	wsRegH          *workspaceregistry.Handler
+	publishH        *publish.Handler
 }
 
 func (rt *Router) SetPublishHandler(ph *publish.Handler) {
@@ -178,7 +185,10 @@ func NewRouter(
 }
 
 func (rt *Router) BuildHandler() http.Handler {
-	mux := http.HandlerFunc(rt.route)
+	var mux http.Handler = http.HandlerFunc(rt.route)
+	if rt.standalone {
+		mux = rt.guardTemporaryWorkspace(mux)
+	}
 	return rt.middleware.CORS(rt.middleware.Recovery(rt.middleware.Session(mux)))
 }
 
@@ -191,6 +201,14 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		path = "/api/" + strings.TrimPrefix(path, "/api/v1/")
 	} else if path == "/api/v1" {
 		path = "/api"
+	}
+	if rt.standalone {
+		if rt.routeStandalone(w, r, path) {
+			return
+		}
+		if strings.HasPrefix(path, "/api/maps/") {
+			path = strings.TrimPrefix(path, "/api")
+		}
 	}
 
 	// 1. Health
@@ -459,27 +477,27 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 
 	if rt.baseLayerH != nil && (path == "/api/base-layers" || strings.HasPrefix(path, "/api/base-layers/")) {
 		user := GetUser(r)
-		if user == nil {
+		if user == nil && !rt.standalone {
 			models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required", nil, nil)
 			return
 		}
 		if path == "/api/base-layers" {
-			rt.baseLayerH.ListOrCreateBaseLayers(w, r, user.ID)
+			rt.baseLayerH.ListOrCreateBaseLayers(w, r, requestUserID(r))
 			return
 		}
 		sub := strings.TrimPrefix(path, "/api/base-layers/")
 		parts := strings.Split(sub, "/")
 		if len(parts) == 1 && parts[0] != "" {
-			rt.baseLayerH.BaseLayerItem(w, r, user.ID, parts[0])
+			rt.baseLayerH.BaseLayerItem(w, r, requestUserID(r), parts[0])
 			return
 		}
 		if len(parts) == 2 && parts[0] != "" {
 			switch parts[1] {
 			case "preview":
-				rt.baseLayerH.BaseLayerPreview(w, r, user.ID, parts[0])
+				rt.baseLayerH.BaseLayerPreview(w, r, requestUserID(r), parts[0])
 				return
 			case "validate":
-				rt.baseLayerH.ValidateBaseLayer(w, r, user.ID, parts[0])
+				rt.baseLayerH.ValidateBaseLayer(w, r, requestUserID(r), parts[0])
 				return
 			}
 		}
@@ -489,17 +507,17 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 
 	if rt.wsRegH != nil && path == "/api/datasets/inspect" {
 		user := GetUser(r)
-		if user == nil {
+		if user == nil && !rt.standalone {
 			models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required", nil, nil)
 			return
 		}
-		rt.wsRegH.InspectDatasetPost(w, r, user.ID)
+		rt.wsRegH.InspectDatasetPost(w, r, requestUserID(r))
 		return
 	}
 
 	if (rt.baseLayerH != nil || rt.wsRegH != nil) && strings.HasPrefix(path, "/api/workspaces/") {
 		user := GetUser(r)
-		if user == nil {
+		if user == nil && !rt.standalone {
 			models.WriteError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required", nil, nil)
 			return
 		}
@@ -514,65 +532,65 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		switch parts[1] {
 		case "base-layer":
 			if len(parts) == 2 && rt.baseLayerH != nil {
-				rt.baseLayerH.WorkspaceBaseLayer(w, r, user.ID, wsID)
+				rt.baseLayerH.WorkspaceBaseLayer(w, r, requestUserID(r), wsID)
 				return
 			}
 		case "map-view":
 			if len(parts) == 2 && rt.baseLayerH != nil {
-				rt.baseLayerH.WorkspaceMapView(w, r, user.ID, wsID)
+				rt.baseLayerH.WorkspaceMapView(w, r, requestUserID(r), wsID)
 				return
 			}
 		case "layers":
 			if rt.wsRegH != nil {
 				if len(parts) == 2 {
-					rt.wsRegH.WorkspaceLayers(w, r, user.ID, wsID)
+					rt.wsRegH.WorkspaceLayers(w, r, requestUserID(r), wsID)
 					return
 				}
 				if len(parts) == 3 {
 					switch parts[2] {
 					case "order":
-						rt.wsRegH.WorkspaceLayersOrder(w, r, user.ID, wsID)
+						rt.wsRegH.WorkspaceLayersOrder(w, r, requestUserID(r), wsID)
 						return
 					case "visibility":
-						rt.wsRegH.WorkspaceLayersVisibility(w, r, user.ID, wsID)
+						rt.wsRegH.WorkspaceLayersVisibility(w, r, requestUserID(r), wsID)
 						return
 					default:
-						rt.wsRegH.WorkspaceLayerItem(w, r, user.ID, wsID, parts[2])
+						rt.wsRegH.WorkspaceLayerItem(w, r, requestUserID(r), wsID, parts[2])
 						return
 					}
 				}
 				if len(parts) == 4 && parts[3] == "features" {
-					rt.wsRegH.WorkspaceLayerFeatures(w, r, user.ID, wsID, parts[2])
+					rt.wsRegH.WorkspaceLayerFeatures(w, r, requestUserID(r), wsID, parts[2])
 					return
 				}
 				if len(parts) == 5 && parts[3] == "features" {
-					rt.wsRegH.WorkspaceLayerFeatureItem(w, r, user.ID, wsID, parts[2], parts[4], false)
+					rt.wsRegH.WorkspaceLayerFeatureItem(w, r, requestUserID(r), wsID, parts[2], parts[4], false)
 					return
 				}
 				if len(parts) == 6 && parts[3] == "features" && parts[5] == "geometry" {
-					rt.wsRegH.WorkspaceLayerFeatureItem(w, r, user.ID, wsID, parts[2], parts[4], true)
+					rt.wsRegH.WorkspaceLayerFeatureItem(w, r, requestUserID(r), wsID, parts[2], parts[4], true)
 					return
 				}
 			}
 		case "records":
 			if rt.wsRegH != nil {
 				if len(parts) == 2 {
-					rt.wsRegH.WorkspaceRecords(w, r, user.ID, wsID)
+					rt.wsRegH.WorkspaceRecords(w, r, requestUserID(r), wsID)
 					return
 				}
 				if len(parts) == 3 {
 					switch parts[2] {
 					case "counts":
-						rt.wsRegH.WorkspaceRecordCounts(w, r, user.ID, wsID)
+						rt.wsRegH.WorkspaceRecordCounts(w, r, requestUserID(r), wsID)
 						return
 					case "schema":
-						rt.wsRegH.WorkspaceRecordSchema(w, r, user.ID, wsID)
+						rt.wsRegH.WorkspaceRecordSchema(w, r, requestUserID(r), wsID)
 						return
 					case "export":
-						rt.wsRegH.WorkspaceRecordsExport(w, r, user.ID, wsID)
+						rt.wsRegH.WorkspaceRecordsExport(w, r, requestUserID(r), wsID)
 						return
 					default:
-						rt.wsRegH.WorkspaceRecordItem(w, r, user.ID, wsID, parts[2])
+						rt.wsRegH.WorkspaceRecordItem(w, r, requestUserID(r), wsID, parts[2])
 						return
 					}
 				}
@@ -580,11 +598,11 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		case "rasters":
 			if rt.wsRegH != nil {
 				if len(parts) == 2 {
-					rt.wsRegH.WorkspaceRasters(w, r, user.ID, wsID)
+					rt.wsRegH.WorkspaceRasters(w, r, requestUserID(r), wsID)
 					return
 				}
 				if len(parts) == 3 || (len(parts) == 4 && parts[3] == "metadata") {
-					rt.wsRegH.WorkspaceRasterItem(w, r, user.ID, wsID, parts[2])
+					rt.wsRegH.WorkspaceRasterItem(w, r, requestUserID(r), wsID, parts[2])
 					return
 				}
 			}
@@ -1213,7 +1231,11 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 				}
-				rt.datasetsH.Delete(w, r, datasetID)
+				if rt.standalone {
+					rt.deleteTemporaryDataset(w, r, datasetID)
+				} else {
+					rt.datasetsH.Delete(w, r, datasetID)
+				}
 				return
 			}
 		}
@@ -1577,6 +1599,9 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 					rt.gisH.UpdateLayer(w, r, user, layerID)
 					return
 				case http.MethodDelete:
+					if rt.standalone && rt.detachOverlayFromMain(w, r, layerID) {
+						return
+					}
 					rt.gisH.DeleteLayer(w, r, user, layerID)
 					return
 				}
@@ -2021,7 +2046,7 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 10g-2. Raster Terrain Analysis (Strict DEM Validation, GDAL/Whitebox/RichDEM, AI Assist, PNG/JPG Reconstruction)
-		// /api/terrain/engines /api/terrain/inspect /api/terrain/inspect-layer /api/terrain/reconstruct /api/terrain/recommend /api/terrain/hillshade /api/terrain/contours /api/terrain/jobs/
+		// /api/terrain/engines /api/terrain/inspect /api/terrain/inspect-layer /api/terrain/reconstruct /api/terrain/recommend /api/terrain/hillshade /api/terrain/contours /api/terrain/slope /api/terrain/aspect /api/terrain/jobs/
 		if rt.terrainH != nil {
 			if cleanProcPath == "/terrain/engines" && r.Method == http.MethodGet {
 				rt.terrainH.GetEngines(w, r)
@@ -2067,6 +2092,20 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				rt.terrainH.RunContours(w, r, user, sessionID)
+				return
+			}
+			if cleanProcPath == "/terrain/slope" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.RunSlope(w, r, user, sessionID)
+				return
+			}
+			if cleanProcPath == "/terrain/aspect" && r.Method == http.MethodPost {
+				if !requireProcAuth() {
+					return
+				}
+				rt.terrainH.RunAspect(w, r, user, sessionID)
 				return
 			}
 			if strings.HasPrefix(cleanProcPath, "/terrain/jobs/") && strings.HasSuffix(cleanProcPath, "/download") && r.Method == http.MethodGet {

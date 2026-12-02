@@ -323,6 +323,7 @@ export default function WorkspaceMap({
   onOpenBaseLayerModal,
   onOpenUploadBaseLayer,
   qgisMode = false,
+  showMarkerTools = true,
 }) {
   const containerRef = useRef(null)
   const mapRef = useRef(null)
@@ -332,7 +333,7 @@ export default function WorkspaceMap({
   const savedCameraRef = useRef(savedCamera)
   const activeFloorLevelRef = useRef(activeFloorLevel)
   const activeBuildingNameRef = useRef(activeBuildingName)
-  const fittedRef = useRef(Boolean(savedCamera && (savedCamera.zoom || savedCamera.longitude || savedCamera.center)))
+  const fittedRef = useRef(Boolean(savedCamera))
   const lastPannedRecordIdRef = useRef(null)
   const [ready, setReady] = useState(false)
   const [coordinate, setCoordinate] = useState(null)
@@ -624,7 +625,7 @@ export default function WorkspaceMap({
     map.on("moveend", () => {
       clearTimeout(cameraTimer)
       cameraTimer = setTimeout(() => {
-        const center = map.getCenter()
+        const center = map.getCenter().wrap()
         const zoom = map.getZoom()
         const bearing = map.getBearing()
         const pitch = map.getPitch()
@@ -638,7 +639,9 @@ export default function WorkspaceMap({
             Number.isFinite(lastLat) &&
             Math.abs(center.lng - lastLng) < 0.00001 &&
             Math.abs(center.lat - lastLat) < 0.00001 &&
-            Math.abs(zoom - (lastZoom ?? zoom)) < 0.05
+            Math.abs(zoom - (lastZoom ?? zoom)) < 0.05 &&
+            Math.abs(bearing - (last.bearing ?? 0)) < 0.01 &&
+            Math.abs(pitch - (last.pitch ?? 0)) < 0.01
           ) {
             return
           }
@@ -1561,6 +1564,7 @@ export default function WorkspaceMap({
       )}
 
       {/* Floating Map Tools: Icon Placement & Floor View Controls (Freely Movable + Lockable + Collapsible) */}
+      {showMarkerTools && (
       <DraggableFloatingBar
         storageKey="icon-marker-bar"
         label="Markers"
@@ -1669,6 +1673,7 @@ export default function WorkspaceMap({
           </div>
         )}
       </DraggableFloatingBar>
+      )}
 
       {/* Hover Tooltip */}
       {hoveredPoint && !editingPoint && !pendingPlacementCoord && (

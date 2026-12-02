@@ -15,7 +15,7 @@ import {
   registerBaseLayer,
   updateBaseLayer,
   deleteBaseLayer,
-  listProfileFiles,
+  listDatasets,
   uploadDataset,
   getDataset,
   readableApiError,
@@ -49,7 +49,7 @@ export default function BaseLayerManager({
   // Register New Base Layer Modal
   const [showAddModal, setShowAddModal] = useState(initialShowAddModal)
   const [sourceMode, setSourceMode] = useState("existing") // "existing" | "upload"
-  const [userFiles, setUserFiles] = useState([])
+  const [existingDatasets, setExistingDatasets] = useState([])
   const [loadingFiles, setLoadingFiles] = useState(false)
   const [selectedDatasetId, setSelectedDatasetId] = useState("")
   const [inspectedDataset, setInspectedDataset] = useState(null)
@@ -90,10 +90,9 @@ export default function BaseLayerManager({
   const loadExistingDatasets = async () => {
     setLoadingFiles(true)
     try {
-      const data = await listProfileFiles()
-      setUserFiles(data?.files || [])
+      setExistingDatasets(await listDatasets())
     } catch {
-      setUserFiles([])
+      setExistingDatasets([])
     } finally {
       setLoadingFiles(false)
     }
@@ -425,15 +424,15 @@ export default function BaseLayerManager({
                     <select
                       value={selectedDatasetId}
                       onChange={(e) => {
-                        const chosen = userFiles.find((f) => f.id === e.target.value)
-                        inspectSelectedDataset(e.target.value, chosen?.original_filename)
+                        const chosen = existingDatasets.find((f) => f.id === e.target.value)
+                        inspectSelectedDataset(e.target.value, chosen?.filename)
                       }}
                       className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#171717] border border-neutral-200 dark:border-[#2e2e2e] text-neutral-900 dark:text-white"
                     >
                       <option value="">-- Choose an uploaded dataset --</option>
-                      {userFiles.map((f) => (
+                      {existingDatasets.map((f) => (
                         <option key={f.id} value={f.id}>
-                          {f.original_filename} ({f.georeference_status === "completed" ? "Georeferenced" : "Unreferenced"})
+                          {f.filename} ({f.georeference_status === "completed" ? "Georeferenced" : "Unreferenced"})
                         </option>
                       ))}
                     </select>
@@ -494,7 +493,7 @@ export default function BaseLayerManager({
                         type="button"
                         onClick={() => {
                           setShowAddModal(false)
-                          navigate(`/datasets/${encodeURIComponent(inspectedDataset.id)}/georeference?returnTo=${encodeURIComponent("/dashboard?tab=base-layers")}`)
+                          navigate(`/datasets/${encodeURIComponent(inspectedDataset.id)}/georeference?returnTo=%2F`)
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500 text-black font-semibold text-[11px] cursor-pointer"
                       >

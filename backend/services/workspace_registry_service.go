@@ -84,6 +84,9 @@ func (s *WorkspaceRegistryService) checkWorkspaceAccess(ctx context.Context, wor
 	if strings.TrimSpace(workspaceID) == "" {
 		return fmt.Errorf("%w: workspace_id is required", models.ErrInvalidWorkspaceRequest)
 	}
+	if isForeignTemporaryGISMap(ctx, workspaceID) {
+		return models.ErrWorkspaceLayerNotFound
+	}
 	if s.mapRepo == nil || strings.HasPrefix(workspaceID, "ds_") {
 		return nil
 	}
@@ -153,6 +156,9 @@ func (s *WorkspaceRegistryService) InspectDataset(ctx context.Context, userID, d
 	if ds == nil {
 		return nil, fmt.Errorf("%w: dataset %s not found", models.ErrWorkspaceLayerNotFound, datasetID)
 	}
+	if ds.IsOverlaySource() && isForeignTemporaryGISMap(ctx, ds.SessionID) {
+		return nil, models.ErrWorkspaceLayerNotFound
+	}
 	ext := strings.ToLower(filepath.Ext(ds.Filename))
 	format := strings.TrimPrefix(ext, ".")
 	if format == "" {
@@ -163,7 +169,11 @@ func (s *WorkspaceRegistryService) InspectDataset(ctx context.Context, userID, d
 	driver := strings.ToUpper(format)
 
 	if isVectorContainerExt(ext) || ext == ".zip" {
-		if ds.StoragePath != "" {
+		if ds.IsOverlaySource() {
+			layers, _ = ds.ExtractedMetadata["layers"].([]models.DatasetLayerInfo)
+			layers = append([]models.DatasetLayerInfo(nil), layers...)
+			driver, _ = ds.ExtractedMetadata["driver"].(string)
+		} else if ds.StoragePath != "" {
 			inspected, drv, err := gis.InspectVectorDatasetFile(ds.StoragePath)
 			if err != nil && ext == ".gpkg" {
 				return nil, fmt.Errorf("scan GeoPackage: %w", err)
@@ -307,6 +317,10 @@ func (s *WorkspaceRegistryService) AddDatasetLayers(ctx context.Context, userID,
 	if ds == nil {
 		return nil, nil, fmt.Errorf("%w: dataset %s not found", models.ErrWorkspaceLayerNotFound, dsID)
 	}
+	overlay := ds.IsOverlaySource()
+	if overlay && ds.SessionID != workspaceID {
+		return nil, nil, models.ErrWorkspaceLayerNotFound
+	}
 
 	inspection, err := s.InspectDataset(ctx, userID, dsID)
 	if err != nil {
@@ -360,7 +374,7 @@ func (s *WorkspaceRegistryService) AddDatasetLayers(ctx context.Context, userID,
 	// reusing any vector_tiles already generated at upload time. Run concurrently with feature extraction so
 	// large GeoPackages (25k+ features) never stall HTTP requests.
 	vectorTileResultsByLayer := make(map[string]gis.VectorTileLayerResult)
-	if ds.ExtractedMetadata != nil {
+	if !overlay && ds.ExtractedMetadata != nil {
 		if existingVT, ok := ds.ExtractedMetadata["vector_tiles"].(map[string]interface{}); ok {
 			for _, rawItem := range existingVT {
 				if b, mErr := json.Marshal(rawItem); mErr == nil {
@@ -377,7 +391,7 @@ func (s *WorkspaceRegistryService) AddDatasetLayers(ctx context.Context, userID,
 	var vtDoneCh chan *gis.ConvertVectorTilesResult
 	var vtRoot string
 	totalVecFeatures := 0
-	if ds.StoragePath != "" && (extLower == ".gpkg" || extLower == ".shp" || extLower == ".geojson" || extLower == ".kml" || extLower == ".gml" || extLower == ".fgb") {
+	if !overlay && ds.StoragePath != "" && (extLower == ".gpkg" || extLower == ".shp" || extLower == ".geojson" || extLower == ".kml" || extLower == ".gml" || extLower == ".fgb") {
 		var vecLayerNames []string
 		for _, info := range inspection.Layers {
 			if len(selectedSet) > 0 && !selectedSet[info.LayerName] {
@@ -427,6 +441,9 @@ func (s *WorkspaceRegistryService) AddDatasetLayers(ctx context.Context, userID,
 		color := dynamicLayerPalette[(nextOrder+idx)%len(dynamicLayerPalette)]
 		isRaster := strings.EqualFold(info.GeometryType, "Raster")
 		isTable := strings.EqualFold(info.GeometryType, "Table")
+		if overlay && isRaster {
+			continue
+		}
 		gisLayerID := ""
 		featureCount := info.FeatureCount
 		layerBounds := info.Bounds
@@ -566,6 +583,10 @@ func (s *WorkspaceRegistryService) AddDatasetLayers(ctx context.Context, userID,
 			}
 		}
 
+		if overlay && isTable {
+			continue
+		}
+
 		var vtMeta map[string]interface{}
 		if vtInfo, hasVT := vectorTileResultsByLayer[info.LayerName]; hasVT {
 			vtMeta = map[string]interface{}{
@@ -606,10 +627,16 @@ func (s *WorkspaceRegistryService) AddDatasetLayers(ctx context.Context, userID,
 		}
 
 		if s.gisService != nil && !isTable {
+			layerCRS := firstNonEmptyStr(info.CRS, "EPSG:4326")
 			layerMeta := map[string]interface{}{
 				"source_dataset_id": ds.ID,
 				"source_layer_name": info.LayerName,
-				"source_crs":        firstNonEmptyStr(info.CRS, "EPSG:4326"),
+				"source_crs":        layerCRS,
+			}
+			if overlay {
+				layerCRS = "EPSG:4326"
+				layerMeta[models.OverlayWorkspaceMetadata] = true
+				layerMeta[models.OverlayWorkspaceOnlyMetadata] = true
 			}
 			if vtMeta != nil {
 				layerMeta["vector_tiles"] = vtMeta
@@ -620,7 +647,7 @@ func (s *WorkspaceRegistryService) AddDatasetLayers(ctx context.Context, userID,
 				LayerName:    info.LayerName,
 				LayerType:    "vector",
 				GeometryType: info.GeometryType,
-				CRS:          firstNonEmptyStr(info.CRS, "EPSG:4326"),
+				CRS:          layerCRS,
 				Bounds:       layerBounds,
 				Metadata:     layerMeta,
 			})

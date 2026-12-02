@@ -2,8 +2,6 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   AlertCircle,
-  ArrowLeft,
-  Bookmark,
   Check,
   Database,
   Loader2,
@@ -14,17 +12,13 @@ import {
   downloadProjectExport,
   listIcons,
   readableApiError,
-  createMapFromConfiguration,
   listBuildings,
   listDatasets,
-  getMap,
-  saveMapConfig,
-  acquireMapLock,
-  getMapLock,
-  renewMapLock,
-  releaseMapLock,
   ensureActiveSession,
-  recordRecentMap,
+  ensureDatasetSession,
+  getWorkspaceConfiguration,
+  patchWorkspaceConfiguration,
+  clearWorkspace,
   getMapLayers,
   deleteGISLayer,
   listBaseLayers,
@@ -34,6 +28,7 @@ import {
   getWorkspaceMapView,
   updateWorkspaceMapView,
 } from "../api"
+import WorkspaceNavigation from "../components/workspace/WorkspaceNavigation"
 import WorkspaceMap from "../components/WorkspaceMap"
 import ErrorBoundary from "../components/ErrorBoundary"
 import useWorkspace from "../hooks/useWorkspace"
@@ -41,7 +36,6 @@ import ExportProjectModal from "../components/ExportProjectModal"
 import EnhancementModal from "../components/EnhancementModal"
 import AnnotationReviewPanel from "../components/AnnotationReviewPanel"
 import ReopenProjectModal from "../components/ReopenProjectModal"
-import ShareMapModal from "../components/ShareMapModal"
 import AttributeTablePanel from "../components/gis/AttributeTablePanel"
 import { normalizeRasterAttributeLayer } from "../lib/workspaceLayerRecords"
 import CRSManagerModal from "../components/gis/CRSManagerModal"
@@ -55,11 +49,9 @@ import WorkspaceStatusBar from "../components/workspace/WorkspaceStatusBar"
 import MapMeasurementOverlay from "../components/workspace/MapMeasurementOverlay"
 import WorkspaceGuideModal from "../components/workspace/WorkspaceGuideModal"
 import { DEFAULT_MAP_VIEWS } from "../lib/baseLayerSync"
-import { useAuth } from "../context/AuthContext"
 import { applyFloorSelection } from "../lib/floorSelection"
-import { lockHeldByAnotherUser, lockHolderNameFromError, lockHolderNameFromLock } from "../lib/mapLock"
-import { loadMapWorkspace, mapConfigurationMemberIds } from "../lib/sessionLoading"
-import { persistMapConfiguration } from "../lib/mapConfigPersistence"
+import { mapConfigurationMemberIds } from "../lib/sessionLoading"
+import { resolveActiveWorkspaceDataset } from "../lib/workspaceNavigation"
 import {
   getEffectiveShortcuts,
   loadUserShortcutOverrides,
@@ -81,47 +73,38 @@ const DockedProcessingToolbox = lazy(() => import("../components/workspace/Docke
 const UnifiedDatasetUploadPanel = lazy(() => import("../components/gis/UnifiedDatasetUploadPanel"))
 const WorkspaceRecordsView = lazy(() => import("../components/gis/WorkspaceRecordsView"))
 const KeyboardShortcutsModal = lazy(() => import("../components/gis/KeyboardShortcutsModal"))
+const DEFAULT_LAYER_ORDER = ["vector", "raster", "base"]
 
 export default function WorkspacePage() {
-  const { id: paramDatasetId, mapspaceId, projectId: paramProjectId, mapId } = useParams()
-  const { user } = useAuth()
-  const activeContainerId = mapId || mapspaceId || paramProjectId || ""
+  const { id: paramDatasetId } = useParams()
   const navigate = useNavigate()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams] = useSearchParams()
   const location = useLocation()
   const requestedView = searchParams.get("view")
   const handledGeorefFitRef = useRef(null)
+  const configurationSyncRef = useRef(null)
+  const clearingWorkspaceRef = useRef(false)
+  const pendingMemberIdsRef = useRef([])
 
-  // QGIS-Inspired Resizable Dock Layout (persisted per user)
-  const [layout, setLayout] = useState(() => loadWorkspaceLayout(user?.id))
-  useEffect(() => {
-    setLayout(loadWorkspaceLayout(user?.id))
-  }, [user?.id])
+  const [layout, setLayout] = useState(loadWorkspaceLayout)
 
   const updateLayout = useCallback(
     (updater) => {
       setLayout((prev) => {
         const next = typeof updater === "function" ? updater(prev) : { ...prev, ...updater }
-        saveWorkspaceLayout(user?.id, next)
+        saveWorkspaceLayout(undefined, next)
         return next
       })
     },
-    [user?.id]
+    []
   )
 
   const handleResetLayout = useCallback(() => {
-    const fresh = resetWorkspaceLayout(user?.id)
+    const fresh = resetWorkspaceLayout()
     setLayout(fresh)
     setWorkspaceToast("Workspace layout reset to default")
     setTimeout(() => setWorkspaceToast(""), 2500)
-  }, [user?.id])
-
-  // Open records dock automatically if ?view=database was requested via URL
-  useEffect(() => {
-    if (requestedView === "database") {
-      updateLayout((prev) => (prev.recordsOpen ? prev : { ...prev, recordsOpen: true }))
-    }
-  }, [requestedView, updateLayout])
+  }, [])
 
   // Modals & workspace UI state
   const [addOpen, setAddOpen] = useState(false)
@@ -157,21 +140,18 @@ export default function WorkspacePage() {
   const [activeBuildingName, setActiveBuildingName] = useState("")
   const [isolateActiveFloor, setIsolateActiveFloor] = useState(true)
   const initializedFloorRef = useRef(false)
-  const pendingMapMembersRef = useRef([])
   const leftDockRef = useRef(null)
 
-  // Mapspace & Workspace Map state
-  const [currentMap, setCurrentMap] = useState(null)
-  const [mapLoading, setMapLoading] = useState(Boolean(mapId))
-  const [mapNotFound, setMapNotFound] = useState(false)
+  // Temporary workspace state
+  const [workspaceSessionId, setWorkspaceSessionId] = useState(null)
+  const [restoringConfiguration, setRestoringConfiguration] = useState(true)
+  const [configurationError, setConfigurationError] = useState(null)
+  const [workspaceName, setWorkspaceName] = useState("")
+  const [camera, setCamera] = useState(null)
+  const [recordsView, setRecordsView] = useState("records")
   const [activeDatasetId, setActiveDatasetId] = useState(paramDatasetId || null)
   const [workspaceToast, setWorkspaceToast] = useState("")
-  const [shareModalOpen, setShareModalOpen] = useState(false)
 
-  // Lock State
-  const [lockHeld, setLockHeld] = useState(false)
-  const [isLockedByOther, setIsLockedByOther] = useState(false)
-  const [lockHolderName, setLockHolderName] = useState("")
 
   // GIS Layers & Editing State
   const [gisLayers, setGisLayers] = useState([])
@@ -189,7 +169,7 @@ export default function WorkspacePage() {
   const [snapEnabled, setSnapEnabled] = useState(false)
   const [controllerActions, setControllerActions] = useState({ canUndo: false, canRedo: false })
   const [statusLoadingLabel, setStatusLoadingLabel] = useState("")
-  const [layerOrder, setLayerOrder] = useState(["vector", "raster", "base"])
+  const [layerOrder, setLayerOrder] = useState(DEFAULT_LAYER_ORDER)
 
   const handleToggleLayerOrder = useCallback(() => {
     setLayerOrder((prev) =>
@@ -229,140 +209,128 @@ export default function WorkspacePage() {
     saveUserShortcutOverrides({})
   }, [])
 
-  // Single-editor lock lifecycle
+  const id = paramDatasetId || activeDatasetId
+  const workspace = useWorkspace(workspaceSessionId ? id : null)
+  const gisMapId = workspaceSessionId && (paramDatasetId || workspaceSessionId)
+  const georeferencedDatasetId = location.state?.georeferencedDatasetId
+
   useEffect(() => {
-    if (!mapId || !user?.id || currentMap?.id !== mapId) return
+    const controller = new AbortController()
+    configurationSyncRef.current = null
+    pendingMemberIdsRef.current = []
+    setRestoringConfiguration(true)
+    setConfigurationError(null)
+    setWorkspaceSessionId(null)
+    setMapInstance(null)
 
-    let renewInterval = null
-    let isMounted = true
-    let acquired = false
+    async function restore() {
+      if (paramDatasetId) await ensureDatasetSession(paramDatasetId)
+      else await ensureActiveSession()
+      if (controller.signal.aborted) return
 
-    async function initializeLock() {
-      try {
-        const status = await getMapLock(mapId)
-        if (!isMounted) return
+      const { session_id: sessionId, configuration } = await getWorkspaceConfiguration(controller.signal)
+      if (controller.signal.aborted) return
 
-        const existingLock = lockHeldByAnotherUser(status, user.id)
-        if (existingLock) {
-          setLockHeld(false)
-          setIsLockedByOther(true)
-          setLockHolderName(lockHolderNameFromLock(existingLock))
-          return
-        }
-
-        await acquireMapLock(mapId)
-        acquired = true
-        if (!isMounted) {
-          acquired = false
-          releaseMapLock(mapId).catch(() => {})
-          return
-        }
-
-        setLockHeld(true)
-        setIsLockedByOther(false)
-        setLockHolderName("")
-        renewInterval = setInterval(() => {
-          renewMapLock(mapId).catch((err) => {
-            const isConflict =
-              err.response?.status === 409 ||
-              err.response?.data?.error?.code === "LOCK_HELD" ||
-              err.response?.data?.error?.code === "LOCK_LOST"
-            if (isConflict) {
-              acquired = false
-              setLockHeld(false)
-              setIsLockedByOther(true)
-              setLockHolderName(lockHolderNameFromError(err))
-              if (renewInterval) clearInterval(renewInterval)
-            }
-          })
-        }, 25000)
-      } catch (err) {
-        if (!isMounted) return
-        const isConflict =
-          err.response?.status === 409 || err.response?.data?.error?.code === "LOCK_HELD"
-        if (isConflict) {
-          setLockHeld(false)
-          setIsLockedByOther(true)
-          setLockHolderName(lockHolderNameFromError(err))
-        }
+      const saved = {
+        name: "",
+        primary_dataset_id: "",
+        members: [],
+        camera: null,
+        layer_order: DEFAULT_LAYER_ORDER,
+        active_view: "map",
+        ...configuration,
       }
+      const datasetId = resolveActiveWorkspaceDataset(paramDatasetId, georeferencedDatasetId, saved.primary_dataset_id)
+      const view = ["map", "database", "records"].includes(requestedView) ? requestedView : saved.active_view
+
+      configurationSyncRef.current = { acknowledged: saved, draft: saved, pending: {} }
+      if (datasetId && (datasetId === saved.primary_dataset_id || (!paramDatasetId && georeferencedDatasetId))) {
+        pendingMemberIdsRef.current = saved.members
+      }
+      setWorkspaceSessionId(sessionId)
+      setWorkspaceName(saved.name)
+      setActiveDatasetId(datasetId)
+      setCamera((datasetId || "") === saved.primary_dataset_id ? saved.camera : null)
+      setLayerOrder(saved.layer_order?.length ? saved.layer_order : DEFAULT_LAYER_ORDER)
+      setRecordsView(view === "database" ? "database" : "records")
+      setLayout((previous) => ({ ...previous, recordsOpen: view === "database" || view === "records" }))
     }
 
-    initializeLock()
-    const handleBeforeUnload = () => {
-      if (acquired) releaseMapLock(mapId).catch(() => {})
-    }
-    window.addEventListener("beforeunload", handleBeforeUnload)
-
-    return () => {
-      isMounted = false
-      if (renewInterval) clearInterval(renewInterval)
-      window.removeEventListener("beforeunload", handleBeforeUnload)
-      if (acquired) releaseMapLock(mapId).catch(() => {})
-    }
-  }, [mapId, user?.id, currentMap?.id])
-
-  // Load Map Configuration
-  useEffect(() => {
-    if (!mapId) return
-    setMapLoading(true)
-    setMapNotFound(false)
-    loadMapWorkspace({
-      ensureSession: ensureActiveSession,
-      loadMap: () => getMap(mapId),
+    restore().catch((error) => {
+      if (!controller.signal.aborted) {
+        setConfigurationError(readableApiError(error, "Unable to open the temporary workspace."))
+      }
+    }).finally(() => {
+      if (!controller.signal.aborted) setRestoringConfiguration(false)
     })
-      .then(async (data) => {
-        if (data?.map || data) {
-          const m = data?.map || data
-          setCurrentMap(m)
-          recordRecentMap(mapId, "opened", "Opened in GIS Workspace").catch(() => {})
-          const queryDs = searchParams.get("dataset") || searchParams.get("datasetId")
-          if (queryDs) {
-            setActiveDatasetId(queryDs)
-          } else if (!paramDatasetId) {
-            let savedPrimaryId = null
-            const configuredMemberIds = []
-            try {
-              const conf = typeof m.configuration === "string" ? JSON.parse(m.configuration) : m.configuration
-              savedPrimaryId = conf?.primary_dataset_id || conf?.primaryDatasetId || null
-              const members = conf?.members || conf?.layers || conf?.datasets || []
-              if (Array.isArray(members)) {
-                for (const item of members) {
-                  const mId = item?.dataset_id || item?.id || (typeof item === "string" ? item : null)
-                  if (mId && !configuredMemberIds.includes(mId)) configuredMemberIds.push(mId)
-                }
-              }
-              if (!savedPrimaryId && configuredMemberIds.length > 0) savedPrimaryId = configuredMemberIds[0]
-            } catch {}
 
-            if (Array.isArray(m.assets)) {
-              for (const asset of m.assets) {
-                if (asset?.id && !configuredMemberIds.includes(asset.id)) configuredMemberIds.push(asset.id)
-              }
-            }
-            pendingMapMembersRef.current = configuredMemberIds
+    return () => controller.abort()
+    // Removing the one-time georeference intent from history leaves this restore in place.
+  }, [paramDatasetId, requestedView])
 
-            if (savedPrimaryId) setActiveDatasetId(savedPrimaryId)
-            else if (m.assets?.length > 0) setActiveDatasetId(m.assets[0].id)
-            else setActiveDatasetId(null)
-          }
+  useEffect(() => {
+    const sync = configurationSyncRef.current
+    if (!sync || !workspaceSessionId || restoringConfiguration || clearingWorkspaceRef.current) return
+
+    const configuration = {
+      name: workspaceName,
+      layer_order: layerOrder,
+      active_view: layout.recordsOpen ? recordsView : "map",
+    }
+    if (!id || workspace.manifest?.dataset_id === id) {
+      configuration.primary_dataset_id = id || ""
+      configuration.members = [...new Set([
+        ...mapConfigurationMemberIds(workspace.manifest?.members),
+        ...(id ? pendingMemberIdsRef.current : []),
+      ])]
+      configuration.camera = camera
+    }
+
+    const edits = Object.fromEntries(Object.entries(configuration).filter(([key, value]) =>
+      JSON.stringify(sync.draft[key]) !== JSON.stringify(value)
+    ))
+    if (Object.keys(edits).length === 0) return
+    sync.draft = { ...sync.draft, ...edits }
+    const entries = { ...sync.pending }
+    for (const [key, value] of Object.entries(edits)) entries[key] = { value }
+    sync.pending = entries
+    const changes = Object.fromEntries(Object.entries(entries).map(([key, edit]) => [key, edit.value]))
+    patchWorkspaceConfiguration(changes)
+      .then((result) => {
+        if (!result) return
+        sync.acknowledged = { ...sync.acknowledged, ...result.configuration }
+        sync.pending = Object.fromEntries(Object.entries(sync.pending).filter(([key, edit]) =>
+          entries[key] !== edit || JSON.stringify(sync.acknowledged[key]) !== JSON.stringify(edit.value)
+        ))
+      })
+      .catch((error) => {
+        if (configurationSyncRef.current === sync) {
+          workspace.setError(readableApiError(error, "Unable to save the temporary workspace configuration."))
         }
       })
-      .catch((err) => {
-        if (err.response?.status === 404) {
-          setMapNotFound(true)
-          navigate("/dashboard", { replace: true })
-          return
-        }
-        console.warn("Failed to load map details:", err)
-      })
-      .finally(() => setMapLoading(false))
-  }, [mapId, paramDatasetId, searchParams, navigate])
+  }, [id, workspace.manifest, workspace.setError, workspaceName, layerOrder, layout.recordsOpen,
+    recordsView, camera, workspaceSessionId, restoringConfiguration])
 
-  const effectiveId = activeDatasetId || paramDatasetId
-  const workspace = useWorkspace(effectiveId)
-  const id = effectiveId
-  const gisMapId = mapId || activeContainerId || id
+  useEffect(() => {
+    if (!id || workspace.manifest?.dataset_id !== id || !pendingMemberIdsRef.current.length) return
+    const existingIds = new Set(mapConfigurationMemberIds(workspace.manifest.members))
+    const missingIds = pendingMemberIdsRef.current.filter((memberId) => memberId !== id && !existingIds.has(memberId))
+    pendingMemberIdsRef.current = []
+    for (const memberId of missingIds) {
+      workspace.attachDataset(memberId).catch(() => undefined)
+    }
+  }, [id, workspace.manifest, workspace.attachDataset])
+
+  function handleRenameWorkspace() {
+    const updatedName = window.prompt("Workspace name", workspaceName || workspace.manifest?.name || "Workspace")
+    if (updatedName === null) return
+    const name = updatedName.trim()
+    if (!name || [...name].length > 200) {
+      notifyGIS("Enter a workspace name between 1 and 200 characters.")
+      return
+    }
+    setWorkspaceName(name)
+  }
 
   // Spatial Bookmarks per workspace
   const [bookmarks, setBookmarks] = useState(() => loadSpatialBookmarks(gisMapId))
@@ -613,9 +581,14 @@ export default function WorkspacePage() {
 
     if (targetBounds && fitMapBounds(targetBounds)) {
       handledGeorefFitRef.current = geoDsId
+      const { georeferencedDatasetId, georeferencedBounds, ...state } = location.state
+      navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, {
+        replace: true,
+        state: Object.keys(state).length ? state : null,
+      })
       notifyGIS("Georeferenced raster displayed at saved location.")
     }
-  }, [location.state, mapInstance, gisLayers, fitMapBounds, notifyGIS])
+  }, [location, mapInstance, gisLayers, fitMapBounds, navigate, notifyGIS])
 
   const handleZoomToGISFeature = (feature) => {
     if (!mapInstance || !feature?.geometry) return
@@ -725,21 +698,6 @@ export default function WorkspacePage() {
     }
   }, [id, workspace.manifest?.members])
 
-  useEffect(() => {
-    if (!mapId || !id || !workspace.manifest?.members || pendingMapMembersRef.current.length === 0) return
-    const existingIds = new Set(workspace.manifest.members.map((m) => m.dataset_id))
-    const toAttach = pendingMapMembersRef.current.filter((mId) => mId && mId !== id && !existingIds.has(mId))
-    pendingMapMembersRef.current = []
-    if (toAttach.length > 0) {
-      ;(async () => {
-        for (const extraId of toAttach) {
-          await workspace.attachDataset(extraId).catch(() => undefined)
-        }
-        await workspace.refreshManifest().catch(() => undefined)
-      })()
-    }
-  }, [mapId, id, workspace.manifest?.members])
-
   function handleSelectFloor(level, buildingName) {
     if (!id || id === "undefined" || id === "null" || !workspace.manifest?.members) return
     applyFloorSelection({
@@ -752,7 +710,7 @@ export default function WorkspacePage() {
     })
   }
 
-  // Export & Save Config state
+  // Export state
   const [exportModalOpen, setExportModalOpen] = useState(false)
   const [exportModalBuildings, setExportModalBuildings] = useState([])
   const [exportModalDatasets, setExportModalDatasets] = useState([])
@@ -804,7 +762,7 @@ export default function WorkspacePage() {
     setExporting(true)
     setExportError(null)
     try {
-      await downloadProjectExport(targetDatasetId, workspace.manifest?.name || currentMap?.name, payload)
+      await downloadProjectExport(targetDatasetId, workspaceName || workspace.manifest?.name, payload)
       setExportModalOpen(false)
     } catch (requestError) {
       const err = readableApiError(requestError, "Unable to export workspace package.")
@@ -812,55 +770,6 @@ export default function WorkspacePage() {
       workspace.setError(err)
     } finally {
       setExporting(false)
-    }
-  }
-
-  const [savingConfig, setSavingConfig] = useState(false)
-  const [saveConfigModalOpen, setSaveConfigModalOpen] = useState(false)
-  const [saveConfigName, setSaveConfigName] = useState("")
-
-  function openSaveConfigDialog() {
-    setSaveConfigName(currentMap?.name || workspace.manifest?.name || "Workspace Configuration")
-    setSaveConfigModalOpen(true)
-  }
-
-  async function handleSaveConfigSubmit(e) {
-    if (e) e.preventDefault()
-    if (savingConfig) return
-    const name = (saveConfigName || "").trim() || currentMap?.name || "Saved Configuration"
-    setSavingConfig(true)
-    try {
-      const members = mapConfigurationMemberIds(workspace.manifest?.members)
-      const payload = {
-        name,
-        primary_dataset_id: id,
-        members,
-        configuration: {
-          active_view: "map",
-          camera: workspace.manifest?.camera || null,
-        },
-      }
-      const persisted = await persistMapConfiguration(
-        {
-          mapId,
-          payload,
-          name,
-          expectedRevision: currentMap?.revision_number || 0,
-          activeView: "map",
-        },
-        { saveMapConfig, createMapFromConfiguration }
-      )
-      if (persisted?.map) setCurrentMap(persisted.map)
-      setSaveConfigModalOpen(false)
-      notifyGIS(`Saved "${name}"`)
-      if (persisted.navigateTo) navigate(persisted.navigateTo, { replace: true })
-    } catch (err) {
-      workspace.setError({
-        message: "Failed to save configuration.",
-        details: err?.response?.data?.error?.message || err?.message || "Unknown error",
-      })
-    } finally {
-      setSavingConfig(false)
     }
   }
 
@@ -893,20 +802,24 @@ export default function WorkspacePage() {
           .catch(() => {})
       }
       if (result?.rasterItems?.length > 0) {
-        for (const r of result.rasterItems) {
-          if (!activeDatasetId && r.isGeoreferenced) {
-            setActiveDatasetId(r.datasetId)
-          } else if (activeDatasetId && r.datasetId && r.datasetId !== activeDatasetId) {
-            await workspace.attachDataset(r.datasetId).catch(() => undefined)
+        if (!id) {
+          const primary = result.rasterItems.find((item) => item.datasetId && item.isGeoreferenced)
+          if (primary) {
+            pendingMemberIdsRef.current = result.rasterItems.map((item) => item.datasetId)
+              .filter((datasetId) => datasetId && datasetId !== primary.datasetId)
+            setActiveDatasetId(primary.datasetId)
           }
+        } else {
+          for (const { datasetId } of result.rasterItems) {
+            if (datasetId && datasetId !== id) await workspace.attachDataset(datasetId).catch(() => undefined)
+          }
+          await workspace.refreshManifest().catch(() => undefined)
         }
-        await workspace.refreshManifest().catch(() => undefined)
       }
       await refreshGISLayers()
       setGisFeaturesRefreshKey((k) => k + 1)
       setRecordsRefreshKey((k) => k + 1)
 
-      const addedVec = result?.addedVectorLayers || []
       const addedRas = result?.addedRasterLayers || []
       const unrefRasterItem =
         (result?.rasterItems || []).find((r) => r.datasetId && !r.isGeoreferenced) ||
@@ -916,18 +829,14 @@ export default function WorkspacePage() {
             !(Array.isArray(l.extent) && l.extent.length === 4) &&
             !(Array.isArray(l.bounds) && l.bounds.length === 4)
         )
-      if (unrefRasterItem && addedVec.length === 0) {
+      if (unrefRasterItem) {
         const targetId =
           unrefRasterItem.datasetId || unrefRasterItem.source_dataset_id || unrefRasterItem.dataset_id
         if (targetId) {
-          const returnTo = mapId
-            ? `/maps/${encodeURIComponent(mapId)}/edit`
-            : mapspaceId
-              ? `/mapspaces/${encodeURIComponent(mapspaceId)}`
-              : id
-                ? `/datasets/${encodeURIComponent(id)}/workspace`
-                : `/datasets/${encodeURIComponent(targetId)}/workspace`
-          const wsQuery = gisMapId ? `&workspaceId=${encodeURIComponent(gisMapId)}` : ""
+          const returnTo = paramDatasetId
+        ? `/datasets/${encodeURIComponent(paramDatasetId)}/workspace`
+        : "/"
+      const wsQuery = gisMapId ? `&workspaceId=${encodeURIComponent(gisMapId)}` : ""
           navigate(
             `/datasets/${encodeURIComponent(targetId)}/georeference?returnTo=${encodeURIComponent(returnTo)}${wsQuery}`
           )
@@ -935,9 +844,9 @@ export default function WorkspacePage() {
         }
       }
 
-      if (addedVec.length > 0 || addedRas.length > 0) {
-        notifyGIS(`Added ${addedVec.length} vector and ${addedRas.length} raster layer(s)`)
-        const layerWithBounds = [...addedVec, ...addedRas].find(
+      if (addedRas.length > 0) {
+        notifyGIS(`Added ${addedRas.length} raster layer(s)`)
+        const layerWithBounds = addedRas.find(
           (l) =>
             (Array.isArray(l.extent) && l.extent.length === 4) ||
             (Array.isArray(l.bounds) && l.bounds.length === 4)
@@ -946,7 +855,7 @@ export default function WorkspacePage() {
         if (firstBounds) setTimeout(() => fitMapBounds(firstBounds), 250)
       }
     },
-    [activeDatasetId, workspace, refreshGISLayers, notifyGIS, fitMapBounds, mapId, mapspaceId, id, gisMapId, navigate]
+    [id, workspace, refreshGISLayers, notifyGIS, fitMapBounds, paramDatasetId, gisMapId, navigate]
   )
 
   function handleDetach(member) {
@@ -969,17 +878,13 @@ export default function WorkspacePage() {
         notifyGIS("Add a raster dataset first to open the Georeferencer.")
         return
       }
-      const returnTo = mapId
-        ? `/maps/${encodeURIComponent(mapId)}/edit`
-        : mapspaceId
-          ? `/mapspaces/${encodeURIComponent(mapspaceId)}`
-          : id
-            ? `/datasets/${encodeURIComponent(id)}/workspace`
-            : `/datasets/${encodeURIComponent(targetId)}/workspace`
+      const returnTo = paramDatasetId
+        ? `/datasets/${encodeURIComponent(paramDatasetId)}/workspace`
+        : "/"
       const wsQuery = gisMapId ? `&workspaceId=${encodeURIComponent(gisMapId)}` : ""
       navigate(`/datasets/${encodeURIComponent(targetId)}/georeference?returnTo=${encodeURIComponent(returnTo)}${wsQuery}`)
     },
-    [workspace.manifest?.members, gisLayers, mapId, mapspaceId, id, gisMapId, navigate, notifyGIS]
+    [workspace.manifest?.members, gisLayers, paramDatasetId, gisMapId, navigate, notifyGIS]
   )
 
   const handleSelectTool = useCallback(
@@ -1076,9 +981,7 @@ export default function WorkspacePage() {
       datasetBrowserOpen ||
       exportModalOpen ||
       reopenModalOpen ||
-      shareModalOpen ||
       baseLayerModalOpen ||
-      saveConfigModalOpen ||
       shortcutsModalOpen ||
       guideModalOpen ||
       Boolean(enhancementTarget) ||
@@ -1191,9 +1094,7 @@ export default function WorkspacePage() {
     datasetBrowserOpen,
     exportModalOpen,
     reopenModalOpen,
-    shareModalOpen,
     baseLayerModalOpen,
-    saveConfigModalOpen,
     shortcutsModalOpen,
     guideModalOpen,
     enhancementTarget,
@@ -1213,11 +1114,11 @@ export default function WorkspacePage() {
   ])
 
   const effectiveManifest =
-    workspace.manifest ||
-    (mapId || mapspaceId
+    (workspace.manifest?.dataset_id === id ? workspace.manifest : null) ||
+    (gisMapId
       ? {
           id: gisMapId,
-          name: currentMap?.name || "Workspace",
+          name: "Workspace",
           active_view: "map",
           members: [],
           buildings: [],
@@ -1225,27 +1126,7 @@ export default function WorkspacePage() {
         }
       : null)
 
-  if (mapNotFound) {
-    return (
-      <div className="h-screen w-full flex flex-col items-center justify-center p-6 text-center bg-neutral-50 dark:bg-[#171717]">
-        <div className="max-w-md w-full p-8 rounded-xl bg-white dark:bg-[#202020] border border-neutral-200 dark:border-[#2e2e2e] shadow-xl">
-          <AlertCircle className="size-8 mx-auto mb-3 text-amber-500" />
-          <h2 className="text-base font-bold text-neutral-900 dark:text-white">Map Not Found</h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1.5 mb-5">
-            This map does not exist or is no longer accessible.
-          </p>
-          <Link
-            to="/dashboard"
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#3ecf8e] hover:bg-[#24b47e] text-[#141414] font-semibold text-xs"
-          >
-            <ArrowLeft className="size-3.5" /> Return to Dashboard
-          </Link>
-        </div>
-      </div>
-    )
-  }
-
-  if (workspace.loading || mapLoading) {
+  if (workspace.loading || restoringConfiguration) {
     return (
       <div className="h-screen w-full flex items-center justify-center gap-2 bg-neutral-50 dark:bg-[#181818] text-xs text-neutral-500">
         <Loader2 className="size-4 animate-spin text-[#3ecf8e]" /> Loading GIS Workspace…
@@ -1258,19 +1139,19 @@ export default function WorkspacePage() {
       <div className="h-screen w-full flex flex-col items-center justify-center gap-3 p-6 text-center bg-neutral-50 dark:bg-[#171717]">
         <AlertCircle className="size-8 text-amber-500" />
         <strong className="text-sm text-neutral-900 dark:text-white">
-          {workspace.error?.message || "Workspace not found in current session"}
+          {configurationError?.message || workspace.error?.message || "Workspace not found in current session"}
         </strong>
         <Link
-          to="/dashboard"
+          to="/imports"
           className="px-4 py-2 bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-semibold rounded-[6px]"
         >
-          Return to Dashboard
+          Open Imports
         </Link>
       </div>
     )
   }
 
-  const workspaceDisplayName = currentMap?.name || effectiveManifest.name || "Untitled Workspace"
+  const workspaceDisplayName = workspaceName || effectiveManifest.name || "Untitled Workspace"
   const activeCRS = activeGISLayer?.crs || activeBaseLayer?.crs || "EPSG:4326"
   const showLeftDock = layout.leftOpen && layout.layersOpen
   const hasGeorefRaster =
@@ -1279,16 +1160,14 @@ export default function WorkspacePage() {
 
   return (
     <div className="qgis-workspace-root h-screen w-full flex flex-col overflow-hidden bg-neutral-200 dark:bg-[#141414] text-neutral-900 dark:text-neutral-100">
+      <WorkspaceNavigation onNavigateToOverlays={(event) => {
+        if (!confirmDiscard()) event.preventDefault()
+      }} />
       {/* 1. Desktop GIS Title Strip & Top Menu Bar */}
       <WorkspaceMenuBar
         workspaceName={workspaceDisplayName}
-        revisionNumber={currentMap?.revision_count || currentMap?.revision_number}
-        lockHeld={lockHeld}
-        isLockedByOther={isLockedByOther}
-        lockHolderName={lockHolderName}
         saveState={workspace.saveState}
         onRetrySave={workspace.retrySave}
-        user={user}
         layout={layout}
         canUndo={controllerActions.canUndo}
         canRedo={controllerActions.canRedo}
@@ -1297,16 +1176,26 @@ export default function WorkspacePage() {
         snapEnabled={snapEnabled}
         mapViewPrefs={mapViewPrefs}
         shortcuts={effectiveShortcuts}
-        onSave={openSaveConfigDialog}
-        onSaveAs={openSaveConfigDialog}
         onOpenProperties={() => setGuideModalOpen(true)}
+        onRename={handleRenameWorkspace}
         onExport={openExportModal}
         onReopen={() => {
           if (confirmDiscard()) setReopenModalOpen(true)
         }}
-        onShare={currentMap?.id ? () => setShareModalOpen(true) : null}
         onCloseWorkspace={() => {
-          if (confirmDiscard()) navigate("/dashboard")
+          if (confirmDiscard()) navigate("/imports")
+        }}
+        onClearWorkspace={async () => {
+          if (clearingWorkspaceRef.current) return
+          if (!window.confirm("Clear this temporary workspace and its imported files? Keep a downloaded copy of anything you need first.")) return
+          clearingWorkspaceRef.current = true
+          try {
+            await clearWorkspace()
+            window.location.assign("/")
+          } catch (error) {
+            clearingWorkspaceRef.current = false
+            workspace.setError(readableApiError(error, "Unable to clear the temporary workspace."))
+          }
         }}
         onUndo={() => controllerActions.undo?.()}
         onRedo={() => controllerActions.redo?.()}
@@ -1319,7 +1208,7 @@ export default function WorkspacePage() {
         onZoomToActiveLayer={() => handleZoomToLayer(activeGISLayer)}
         onTogglePanel={handleTogglePanel}
         onResetLayout={handleResetLayout}
-        onAddVector={() => openUnifiedAddModal("vector")}
+        onAddVector={() => { if (confirmDiscard()) navigate("/overlays") }}
         onAddRaster={() => openUnifiedAddModal("raster")}
         onChangeBaseLayer={() => {
           setBaseLayerModalMode("select")
@@ -1385,12 +1274,10 @@ export default function WorkspacePage() {
         hasSelection={selectedFeatureIds.length > 0}
         hasActiveLayer={Boolean(activeGISLayer)}
         hasGeoreferenceableRaster={hasGeorefRaster}
-        isLockedByOther={isLockedByOther}
         layout={layout}
         mapViews={mapViews}
         mapViewPrefs={mapViewPrefs}
         activeBaseLayer={activeBaseLayer}
-        onSave={openSaveConfigDialog}
         onAddDataset={() => openUnifiedAddModal(null)}
         onExport={openExportModal}
         onSelectTool={handleSelectTool}
@@ -1496,7 +1383,7 @@ export default function WorkspacePage() {
                           name: member.name || member.dataset?.filename,
                         })
                       }
-                      onOpenAddVector={() => openUnifiedAddModal("vector")}
+                      onOpenAddVector={() => { if (confirmDiscard()) navigate("/overlays") }}
                       onOpenAddRaster={() => openUnifiedAddModal("raster")}
                       onOpenChangeBaseLayer={() => {
                         setBaseLayerModalMode("select")
@@ -1537,10 +1424,8 @@ export default function WorkspacePage() {
                   workspace.setSelectedRecordId(recId)
                   if (recId) updateLayout((p) => ({ ...p, recordsOpen: true }))
                 }}
-                savedCamera={effectiveManifest.camera}
-                onCameraChange={(camera) => {
-                  if (workspace.manifest) workspace.updateCamera(camera)
-                }}
+                savedCamera={camera || effectiveManifest.camera}
+                onCameraChange={setCamera}
                 transformMember={transformingMember}
                 onEndTransform={() => setTransformingMember(null)}
                 onTransformApplied={() => workspace.refreshManifest().catch(() => undefined)}
@@ -1617,7 +1502,9 @@ export default function WorkspacePage() {
               {attributeTableLayer && (
                 <AttributeTablePanel
                   workspaceId={gisMapId}
+                  key={attributeTableLayer.layer_id || attributeTableLayer.dataset_id}
                   layer={attributeTableLayer}
+                  featuresRefreshKey={gisFeaturesRefreshKey}
                   selectedFeatureIds={selectedFeatureIds}
                   onSelectFeatures={setSelectedFeatureIds}
                   onZoomToFeature={(item) =>
@@ -1901,57 +1788,6 @@ export default function WorkspacePage() {
         onClose={() => setGuideModalOpen(false)}
       />
 
-      {saveConfigModalOpen && (
-        <div className="workspace-dialog-backdrop" role="presentation">
-          <section className="workspace-dialog" role="dialog" aria-modal="true" aria-labelledby="save-config-title">
-            <button
-              type="button"
-              className="workspace-dialog-close"
-              onClick={() => setSaveConfigModalOpen(false)}
-              aria-label="Close"
-            >
-              <X />
-            </button>
-            <div className="workspace-dialog-icon">
-              <Bookmark className="text-[#24b47e] dark:text-[#3ecf8e] size-6" />
-            </div>
-            <h2 id="save-config-title">Save Workspace Configuration</h2>
-            <p>Save this workspace&apos;s layers, camera position, and revision history to your library.</p>
-            <form onSubmit={handleSaveConfigSubmit} className="mt-4 flex flex-col gap-4 text-left">
-              <div>
-                <label className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 block mb-1">
-                  Workspace Name
-                </label>
-                <input
-                  type="text"
-                  value={saveConfigName}
-                  onChange={(e) => setSaveConfigName(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-neutral-300 dark:border-[#2e2e2e] bg-white dark:bg-[#171717] text-neutral-900 dark:text-white rounded-[6px] focus:outline-none focus:ring-1 focus:ring-[#3ecf8e]"
-                  autoFocus
-                />
-              </div>
-              <div className="text-xs text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-[#171717] p-3 rounded-[6px] border border-neutral-200 dark:border-[#2e2e2e]">
-                <strong>Active layers:</strong> {(effectiveManifest.members?.length || 0) + gisLayers.length} layer(s)
-              </div>
-              <div className="workspace-dialog-actions mt-2">
-                <button
-                  type="button"
-                  className="workspace-secondary-button"
-                  onClick={() => setSaveConfigModalOpen(false)}
-                  disabled={savingConfig}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="workspace-primary-button" disabled={savingConfig}>
-                  {savingConfig ? <Loader2 className="animate-spin size-4" /> : <Bookmark className="size-4" />}
-                  <span>{savingConfig ? "Saving…" : "Save Workspace"}</span>
-                </button>
-              </div>
-            </form>
-          </section>
-        </div>
-      )}
-
       <ExportProjectModal
         open={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
@@ -1999,13 +1835,6 @@ export default function WorkspacePage() {
           setReopenModalOpen(false)
           if (restored?.id) navigate(`/datasets/${restored.id}/workspace`)
         }}
-      />
-
-      <ShareMapModal
-        isOpen={shareModalOpen}
-        onClose={() => setShareModalOpen(false)}
-        map={currentMap}
-        layerOrder={layerOrder}
       />
 
       <BaseLayerSelectionModal

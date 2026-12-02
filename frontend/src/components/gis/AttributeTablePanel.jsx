@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import {
   Table2,
   Search,
@@ -40,6 +40,8 @@ export default function AttributeTablePanel({
   onZoomToFeature,
   onOpenInWorkspaceRecords,
   onFeaturesMutated,
+  featuresRefreshKey = 0,
+  docked = false,
   onClose,
   notify,
 }) {
@@ -78,8 +80,12 @@ export default function AttributeTablePanel({
   const isRaster = isRasterAttributeLayer(layer)
   const layerTargetId = resolveLayerRecordFilterValue(layer)
 
+  const requestRef = useRef(null)
   const loadData = async () => {
     if (!layerTargetId) return
+    requestRef.current?.abort()
+    const request = new AbortController()
+    requestRef.current = request
     setLoading(true)
     try {
       if (isRaster) {
@@ -97,6 +103,7 @@ export default function AttributeTablePanel({
           sort_by: sortBy === "feature_id" ? "record_type" : sortBy,
           sort_direction: sortOrder,
         })
+        if (request.signal.aborted) return
         const recs = data?.records || []
         setFields([
           { field_name: "record_type" },
@@ -146,21 +153,23 @@ export default function AttributeTablePanel({
           page_size: pageSize,
           sort_by: sortBy,
           sort_order: sortOrder,
-        })
+        }, request.signal)
+        if (request.signal.aborted) return
         setFields(data?.fields || [])
         setRows(data?.rows || [])
         setTotal(data?.total || 0)
       }
     } catch (err) {
-      notify?.(err?.response?.data?.error?.message || "Failed loading attribute table", "error")
+      if (!request.signal.aborted) notify?.(err?.response?.data?.error?.message || "Failed loading attribute table", "error")
     } finally {
-      setLoading(false)
+      if (!request.signal.aborted) setLoading(false)
     }
   }
 
   useEffect(() => {
     loadData()
-  }, [workspaceId, layerTargetId, isRaster, page, pageSize, sortBy, sortOrder, activeFilters])
+    return () => requestRef.current?.abort()
+  }, [workspaceId, layerTargetId, isRaster, page, pageSize, sortBy, sortOrder, activeFilters, featuresRefreshKey])
 
   if (!layer) return null
 
@@ -299,15 +308,15 @@ export default function AttributeTablePanel({
 
   return (
     <div
-      style={{ height }}
-      className="absolute bottom-0 left-0 right-0 w-full bg-white dark:bg-[#161616] border-t border-neutral-200 dark:border-[#2c2c2c] flex flex-col z-40 shadow-2xl"
+      style={docked ? undefined : { height }}
+      className={`${docked ? "h-full min-h-0" : "absolute bottom-0 left-0 right-0 z-40 shadow-2xl"} w-full bg-white dark:bg-[#161616] border-t border-neutral-200 dark:border-[#2c2c2c] flex flex-col`}
     >
       {/* Drag Resize Handle */}
-      <div
+      {!docked && <div
         onPointerDown={startResize}
         className="h-1.5 w-full bg-neutral-200/60 dark:bg-[#242424] hover:bg-[#3ecf8e] cursor-ns-resize transition-colors shrink-0"
         title="Drag to resize Attribute Table"
-      />
+      />}
 
       {/* Toolbar Header */}
       <div className="px-3 py-1.5 border-b border-neutral-200 dark:border-[#282828] flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
@@ -327,7 +336,11 @@ export default function AttributeTablePanel({
               placeholder="Search records…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && loadData()}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return
+                if (page === 1) loadData()
+                else setPage(1)
+              }}
               className="bg-transparent outline-none text-xs w-36 text-neutral-900 dark:text-white"
             />
           </div>
@@ -419,6 +432,7 @@ export default function AttributeTablePanel({
       {showFilters && (
         <div className="px-3 py-1.5 bg-neutral-50 dark:bg-[#1c1c1c] border-b border-neutral-200 dark:border-[#282828] flex flex-wrap items-center gap-2 text-xs">
           <select
+            aria-label="Filter field"
             value={filterField}
             onChange={(e) => setFilterField(e.target.value)}
             className="px-2 py-1 rounded bg-white dark:bg-[#141414] border border-neutral-300 dark:border-[#333]"
@@ -451,6 +465,7 @@ export default function AttributeTablePanel({
             onClick={() => {
               if (!filterField) return
               setActiveFilters((prev) => [...prev, { field: filterField, operator: filterOp, value: filterVal }])
+              setPage(1)
               setFilterVal("")
             }}
             className="px-2.5 py-1 rounded bg-[#3ecf8e] text-[#171717] font-semibold"
@@ -564,6 +579,7 @@ export default function AttributeTablePanel({
                         className="inline-flex items-center gap-1 hover:text-[#3ecf8e]"
                       >
                         <span>{fn}</span>
+                        {fldObj?.field_type && <span className="font-normal text-neutral-500">({fldObj.field_type})</span>}
                         <ArrowUpDown className="size-3 opacity-60" />
                       </button>
                       {fldObj && !isRaster && fldObj.field_id && (
@@ -675,12 +691,13 @@ export default function AttributeTablePanel({
       </div>
 
       {/* Pagination Footer */}
-      <div className="px-3 py-1.5 border-t border-neutral-200 dark:border-[#282828] flex items-center justify-between text-xs text-neutral-500 shrink-0">
+      <div className="px-3 py-1.5 border-t border-neutral-200 dark:border-[#282828] flex flex-wrap gap-1 items-center justify-between text-xs text-neutral-500 shrink-0">
         <div>
           Page <strong>{page}</strong> of <strong>{totalPages}</strong> • Double-click any cell to edit inline
         </div>
         <div className="flex items-center gap-2">
           <select
+            aria-label="Records per page"
             value={pageSize}
             onChange={(e) => {
               setPageSize(Number(e.target.value))
@@ -695,6 +712,7 @@ export default function AttributeTablePanel({
           </select>
           <button
             type="button"
+            aria-label="Previous page"
             disabled={page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
             className="p-1 rounded border border-neutral-200 dark:border-[#333] disabled:opacity-40"
@@ -703,6 +721,7 @@ export default function AttributeTablePanel({
           </button>
           <button
             type="button"
+            aria-label="Next page"
             disabled={page >= totalPages}
             onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
             className="p-1 rounded border border-neutral-200 dark:border-[#333] disabled:opacity-40"

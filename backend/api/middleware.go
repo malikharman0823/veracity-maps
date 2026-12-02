@@ -23,6 +23,7 @@ const (
 )
 
 type Middleware struct {
+	standalone  bool
 	sessionRepo *repository.SessionRepository
 	authRepo    repository.AuthRepo
 }
@@ -72,11 +73,11 @@ func isAllowedOrigin(origin string, r *http.Request) bool {
 
 func (m *Middleware) CORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
-			w.Header().Add("Vary", "Origin")
 			if !isAllowedOrigin(origin, r) {
-				if r.Method == http.MethodOptions {
+				if m.standalone || r.Method == http.MethodOptions {
 					w.WriteHeader(http.StatusForbidden)
 					return
 				}
@@ -109,6 +110,10 @@ func (m *Middleware) Session(next http.Handler) http.Handler {
 		sessionID := r.Header.Get("X-Session-ID")
 		if sessionID == "" {
 			sessionID = r.URL.Query().Get("session_id")
+		}
+		if m.standalone && sessionID != "" && !validStandaloneSessionID(sessionID) {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_WORKSPACE_ID", "Invalid temporary workspace reference", nil, nil)
+			return
 		}
 
 		if sessionID != "" && m.sessionRepo != nil {

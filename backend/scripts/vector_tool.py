@@ -353,6 +353,26 @@ def transform_bounds_to_wgs84(bounds, crs_str):
     return bounds
 
 
+def inspect_overlay_dataset(file_path):
+    expected = {
+        ".geojson": {"GeoJSON"},
+        ".gpkg": {"GPKG"},
+        ".kml": {"KML", "LIBKML"},
+    }.get(os.path.splitext(file_path)[1].lower(), set())
+    if not HAS_PYOGRIO:
+        return {"success": False, "code": "BRIDGE_UNAVAILABLE", "error": "The GDAL vector bridge is unavailable"}
+    try:
+        driver = pyogrio.read_info(file_path)["driver"]
+        if driver not in expected:
+            return {"success": False, "error": "File content does not match its extension"}
+        result = inspect_vector_dataset(file_path)
+        if result.get("success"):
+            result["driver"] = driver
+        return result
+    except Exception as error:
+        return {"success": False, "error": str(error)}
+
+
 def inspect_vector_dataset(file_path):
     """
     Dynamically inspects GeoPackage (.gpkg), Shapefile (.shp), ZIP archive, GeoJSON, KML, OSM, or DXF
@@ -1705,6 +1725,8 @@ def main():
     if cmd == "inspect":
         res = inspect_vector_dataset(sys.argv[2])
         print(json.dumps(res))
+    elif cmd == "inspect_overlay":
+        print(json.dumps(inspect_overlay_dataset(sys.argv[2])))
     elif cmd == "extract_layer":
         fp = sys.argv[2]
         lname = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "" else None

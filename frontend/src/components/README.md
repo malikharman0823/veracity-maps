@@ -1,3 +1,17 @@
+# Standalone migration changes
+
+`WorkspaceNavigation` links the main editor, GIS Overlays and general imports.
+The overlay page reuses `WorkspaceMap`, `MapLibreGISController`,
+`AttributeTablePanel`, `StyleEditorPanel` and the processing toolbox. Dedicated
+overlays render current editable features, and invisible vector layers are not
+loaded for rendering. See [`docs/gis-overlays.md`](../../../docs/gis-overlays.md).
+
+`TopHeader` links to the map workspace without account controls. `WorkspaceMenuBar` provides temporary workspace rename, export and explicit clear actions. Account navigation, personal map saving, locks and collaboration components have been removed. `UnifiedDatasetUploadPanel` obtains existing files from the active temporary dataset list, not the personal profile library. `ExportProjectModal` retains only the existing local tile ZIP download; public package sharing and the final `.mtmap` replacement are outstanding.
+
+See `AUDIT_REPORT.md` and `FINAL_QA_REPORT.md` at the repository root for current status.
+
+---
+
 # Directory: `frontend/src/components`
 
 Located in [`frontend/src/components/`](file:///c:/Users/harma/OneDrive/Desktop/veracity-maps/frontend/src/components)
@@ -11,7 +25,6 @@ This directory contains the primary React UI components for layout navigation, r
 | Component | Responsibility |
 | :--- | :--- |
 | **`TopHeader.jsx`** | Sticky top bar providing breadcrumb navigation, active workspace indicators, and the session termination dialog trigger. |
-| **`Sidebar.jsx`** | Application navigation menu displaying the Veracity Maps branding, active view links, and quick upload CTA. |
 | **`WorkspaceMap.jsx`** | Primary MapLibre GL map view. Manages raster layers, coordinate transformations, elevator/floor filtering, and dynamic layer opacity. |
 | **`WorkspaceLayerPanel.jsx`** | Draggable side drawer displaying active raster layers, visibility toggles, multi-floor sorting, and one-at-a-time collapsible layer settings with opacity and raster tools. |
 | **`WorkspaceTable.jsx`** | TanStack React Table implementation displaying active datasets with sorting, status badges, thumbnail previews, and action buttons. |

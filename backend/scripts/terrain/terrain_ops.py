@@ -25,11 +25,12 @@ if SCRIPT_DIR not in sys.path:
 import numpy as np
 import rasterio
 from rasterio.enums import Resampling
+from rasterio.features import shapes as rio_shapes
 from rasterio.warp import transform_bounds, transform_geom
 from PIL import Image
 import contourpy
 import geopandas as gpd
-from shapely.geometry import LineString, mapping
+from shapely.geometry import LineString, mapping, shape as shapely_shape
 
 from dem_analysis import inspect_dem, inspect_image_source
 from depth_reconstruction import check_reconstruction_engines, reconstruct_elevation_surface
@@ -698,6 +699,303 @@ def main():
         else:
             payload = json.loads(arg)
 
+def _polygonize_classified_zones(zone_arr, val_arr, valid_mask, transform, src_crs, class_meta, simplify_tol, max_features=800):
+    """Polygonizes discrete terrain zones into simplified WGS84 GeoJSON features (never 1 polygon per pixel)."""
+    features = []
+    if src_crs is None:
+        src_crs = "EPSG:4326"
+    mask = valid_mask & (zone_arr > 0)
+    if not np.any(mask):
+        return features
+
+    grouped = {}
+    for geom_dict, zone_val in rio_shapes(zone_arr.astype(np.int32), mask=mask, transform=transform):
+        zid = int(zone_val)
+        if zid <= 0 or zid not in class_meta:
+            continue
+        geom = shapely_shape(geom_dict)
+        if geom.is_empty:
+            continue
+        if simplify_tol > 0:
+            geom = geom.simplify(simplify_tol, preserve_topology=True)
+        if geom.is_empty or geom.area <= 0:
+            continue
+        grouped.setdefault(zid, []).append(geom)
+
+    # Sort each zone's polygons by area descending and cap total features cleanly
+    per_class_cap = max(20, max_features // max(1, len(class_meta)))
+    for zid, geoms in sorted(grouped.items()):
+        geoms.sort(key=lambda g: g.area, reverse=True)
+        geoms = geoms[:per_class_cap]
+        meta = class_meta[zid]
+        z_vals = val_arr[valid_mask & (zone_arr == zid)]
+        mean_val = float(np.mean(z_vals)) if z_vals.size else 0.0
+        min_val = float(np.min(z_vals)) if z_vals.size else 0.0
+        max_val = float(np.max(z_vals)) if z_vals.size else 0.0
+        for g in geoms:
+            g_dict = mapping(g)
+            if str(src_crs).upper() != "EPSG:4326":
+                try:
+                    g_dict = transform_geom(src_crs, "EPSG:4326", g_dict)
+                except Exception:
+                    pass
+            props = dict(meta)
+            props["_zone_min"] = round(min_val, 3)
+            props["_zone_max"] = round(max_val, 3)
+            props["_zone_mean"] = round(mean_val, 3)
+            features.append({
+                "type": "Feature",
+                "geometry": g_dict,
+                "properties": props,
+            })
+    return features
+
+
+def _compute_slope_or_aspect_array(src_path, op, engine, info, units="degrees", out_tif=""):
+    """Computes continuous slope or aspect array + writes GeoTIFF."""
+    if engine == "whitebox" and HAS_WHITEBOX and out_tif:
+        wbt = whitebox.WhiteboxTools()
+        wbt.set_verbose_mode(False)
+        z_f = float(info.get("recommended_z_factor", 1.0)) if info.get("is_geographic") else 1.0
+        if op == "aspect":
+            wbt.aspect(dem=os.path.abspath(src_path), output=os.path.abspath(out_tif), zfactor=z_f)
+        else:
+            wbt_units = "percent" if units in ("percent", "percentage") else "degrees"
+            wbt.slope(dem=os.path.abspath(src_path), output=os.path.abspath(out_tif), zfactor=z_f, units=wbt_units)
+        if os.path.exists(out_tif):
+            with rasterio.open(out_tif) as dst:
+                arr = dst.read(1).astype(np.float64)
+                mask = ~np.isfinite(arr)
+                if dst.nodata is not None:
+                    mask |= np.isclose(arr, float(dst.nodata))
+                return arr, ~mask, dst.transform, dst.crs, abs(dst.res[0]), abs(dst.res[1]), "whitebox"
+
+    with rasterio.open(src_path) as src:
+        arr = src.read(1).astype(np.float64)
+        mask = ~np.isfinite(arr)
+        if src.nodata is not None:
+            mask |= np.isclose(arr, float(src.nodata))
+        valid = arr[~mask]
+        filled = np.where(mask, float(np.median(valid)) if valid.size else 0.0, arr)
+        z_f = float(info.get("recommended_z_factor", 1.0)) if info.get("is_geographic") else 1.0
+        dzdx, dzdy = _compute_gradients(filled, abs(src.res[0]), abs(src.res[1]))
+        slope_rad = np.arctan(np.hypot(dzdx * z_f, dzdy * z_f))
+        if op == "aspect":
+            # 0=North, 90=East, 180=South, 270=West; flat where gradient ~0
+            grad_mag = np.hypot(dzdx * z_f, dzdy * z_f)
+            aspect_deg = np.degrees(np.arctan2(dzdx, -dzdy))
+            aspect_deg = np.where(aspect_deg < 0, aspect_deg + 360.0, aspect_deg)
+            out_arr = np.where(grad_mag < 1e-6, -1.0, aspect_deg)
+        else:
+            if units in ("percent", "percentage"):
+                out_arr = np.tan(slope_rad) * 100.0
+            else:
+                out_arr = np.degrees(slope_rad)
+        if out_tif:
+            out_write = np.where(mask, -9999.0, out_arr).astype(np.float32)
+            prof = src.profile.copy()
+            prof.update(driver="GTiff", dtype="float32", count=1, nodata=-9999.0, compress="lzw")
+            with rasterio.open(out_tif, "w", **prof) as dst:
+                dst.write(out_write, 1)
+        return out_arr, ~mask, src.transform, src.crs, abs(src.res[0]), abs(src.res[1]), "gdal"
+
+
+def cmd_slope(payload):
+    """Generates simplified polygonized Slope GeoJSON + GeoTIFF from a validated DEM."""
+    src_path = payload.get("raster_path", "")
+    out_tif = payload.get("output_geotiff_path", "")
+    out_geojson = payload.get("output_geojson_path", "")
+    units = str(payload.get("units", "degrees")).lower().strip()
+    if units not in ("degrees", "percent", "percentage"):
+        units = "degrees"
+    engine = str(payload.get("engine", "gdal")).lower().strip()
+    simplify_tol = float(payload.get("simplify_tolerance") or 0.0)
+    is_estimated = bool(payload.get("is_estimated", False))
+
+    info = inspect_dem(src_path)
+    if not info.get("valid_dem"):
+        return {"success": False, "error": info.get("error", "Invalid DEM raster")}
+
+    if out_tif:
+        os.makedirs(os.path.dirname(os.path.abspath(out_tif)), exist_ok=True)
+    if out_geojson:
+        os.makedirs(os.path.dirname(os.path.abspath(out_geojson)), exist_ok=True)
+
+    slope_arr, valid_mask, tf, src_crs, rx, ry, used_engine = _compute_slope_or_aspect_array(
+        src_path, "slope", engine, info, units=units, out_tif=out_tif
+    )
+    if simplify_tol <= 0:
+        simplify_tol = max(rx, ry) * 1.5
+
+    # Default classification breaks (degrees or percentage)
+    raw_ranges = payload.get("classification_ranges")
+    if isinstance(raw_ranges, list) and len(raw_ranges) >= 2:
+        breaks = sorted(float(x) for x in raw_ranges)
+    elif units in ("percent", "percentage"):
+        breaks = [0.0, 5.0, 15.0, 30.0, 60.0, 9999.0]
+    else:
+        breaks = [0.0, 5.0, 15.0, 30.0, 45.0, 90.0]
+
+    labels = ["Flat", "Gentle", "Moderate", "Steep", "Very Steep", "Extreme"]
+    ramp = payload.get("color_ramp") or ["#22c55e", "#84cc16", "#eab308", "#f97316", "#ef4444", "#991b1b"]
+
+    zone_arr = np.zeros(slope_arr.shape, dtype=np.int32)
+    class_meta = {}
+    for idx in range(len(breaks) - 1):
+        zid = idx + 1
+        lo, hi = breaks[idx], breaks[idx + 1]
+        in_bin = valid_mask & (slope_arr >= lo) & (slope_arr < hi if idx < len(breaks) - 2 else slope_arr <= hi)
+        zone_arr[in_bin] = zid
+        lbl = labels[idx] if idx < len(labels) else f"Class {zid}"
+        clr = ramp[idx % len(ramp)]
+        class_meta[zid] = {
+            "min_slope": round(lo, 2),
+            "max_slope": round(hi, 2),
+            "slope_class": lbl,
+            "color": clr,
+            "units": units,
+        }
+
+    raw_features = _polygonize_classified_zones(zone_arr, slope_arr, valid_mask, tf, src_crs, class_meta, simplify_tol)
+    features = []
+    for f in raw_features:
+        p = f["properties"]
+        features.append({
+            "type": "Feature",
+            "geometry": f["geometry"],
+            "properties": {
+                "min_slope": p["min_slope"],
+                "max_slope": p["max_slope"],
+                "mean_slope": p["_zone_mean"],
+                "slope_class": p["slope_class"],
+                "color": p["color"],
+                "units": p["units"],
+                "is_estimated": is_estimated,
+            },
+        })
+
+    fc = {"type": "FeatureCollection", "features": features}
+    if out_geojson:
+        with open(out_geojson, "w", encoding="utf-8") as fp:
+            json.dump(fc, fp)
+
+    return {
+        "success": True,
+        "engine": used_engine,
+        "crs": "EPSG:4326",
+        "units": units,
+        "feature_count": len(features),
+        "geotiff_path": out_tif,
+        "geojson_path": out_geojson,
+        "features": features,
+    }
+
+
+def cmd_aspect(payload):
+    """Generates simplified polygonized Aspect GeoJSON + GeoTIFF from a validated DEM."""
+    src_path = payload.get("raster_path", "")
+    out_tif = payload.get("output_geotiff_path", "")
+    out_geojson = payload.get("output_geojson_path", "")
+    engine = str(payload.get("engine", "gdal")).lower().strip()
+    simplify_tol = float(payload.get("simplify_tolerance") or 0.0)
+    is_estimated = bool(payload.get("is_estimated", False))
+
+    info = inspect_dem(src_path)
+    if not info.get("valid_dem"):
+        return {"success": False, "error": info.get("error", "Invalid DEM raster")}
+
+    if out_tif:
+        os.makedirs(os.path.dirname(os.path.abspath(out_tif)), exist_ok=True)
+    if out_geojson:
+        os.makedirs(os.path.dirname(os.path.abspath(out_geojson)), exist_ok=True)
+
+    aspect_arr, valid_mask, tf, src_crs, rx, ry, used_engine = _compute_slope_or_aspect_array(
+        src_path, "aspect", engine, info, out_tif=out_tif
+    )
+    if simplify_tol <= 0:
+        simplify_tol = max(rx, ry) * 1.5
+
+    # 1=Flat terrain, 2..9 = N, NE, E, SE, S, SW, W, NW
+    dirs = [
+        (1, "Flat terrain", "Flat", -1.0, "#9ca3af"),
+        (2, "North", "N", 0.0, "#ef4444"),
+        (3, "Northeast", "NE", 45.0, "#f97316"),
+        (4, "East", "E", 90.0, "#eab308"),
+        (5, "Southeast", "SE", 135.0, "#84cc16"),
+        (6, "South", "S", 180.0, "#22c55e"),
+        (7, "Southwest", "SW", 225.0, "#06b6d4"),
+        (8, "West", "W", 270.0, "#3b82f6"),
+        (9, "Northwest", "NW", 315.0, "#8b5cf6"),
+    ]
+    zone_arr = np.zeros(aspect_arr.shape, dtype=np.int32)
+    flat_mask = valid_mask & (aspect_arr < 0)
+    zone_arr[flat_mask] = 1
+    sloped_mask = valid_mask & (aspect_arr >= 0)
+    zone_arr[sloped_mask & ((aspect_arr >= 337.5) | (aspect_arr < 22.5))] = 2
+    zone_arr[sloped_mask & (aspect_arr >= 22.5) & (aspect_arr < 67.5)] = 3
+    zone_arr[sloped_mask & (aspect_arr >= 67.5) & (aspect_arr < 112.5)] = 4
+    zone_arr[sloped_mask & (aspect_arr >= 112.5) & (aspect_arr < 157.5)] = 5
+    zone_arr[sloped_mask & (aspect_arr >= 157.5) & (aspect_arr < 202.5)] = 6
+    zone_arr[sloped_mask & (aspect_arr >= 202.5) & (aspect_arr < 247.5)] = 7
+    zone_arr[sloped_mask & (aspect_arr >= 247.5) & (aspect_arr < 292.5)] = 8
+    zone_arr[sloped_mask & (aspect_arr >= 292.5) & (aspect_arr < 337.5)] = 9
+
+    class_meta = {
+        zid: {
+            "aspect_direction": full_name,
+            "aspect_class": short_cls,
+            "aspect_degrees": deg,
+            "color": clr,
+        }
+        for zid, full_name, short_cls, deg, clr in dirs
+    }
+    raw_features = _polygonize_classified_zones(zone_arr, aspect_arr, valid_mask, tf, src_crs, class_meta, simplify_tol)
+    features = []
+    for f in raw_features:
+        p = f["properties"]
+        deg_val = p["aspect_degrees"] if p["aspect_direction"] == "Flat terrain" else p["_zone_mean"]
+        features.append({
+            "type": "Feature",
+            "geometry": f["geometry"],
+            "properties": {
+                "aspect_degrees": round(float(deg_val), 2),
+                "aspect_direction": p["aspect_direction"],
+                "aspect_class": p["aspect_class"],
+                "color": p["color"],
+                "is_estimated": is_estimated,
+            },
+        })
+
+    fc = {"type": "FeatureCollection", "features": features}
+    if out_geojson:
+        with open(out_geojson, "w", encoding="utf-8") as fp:
+            json.dump(fc, fp)
+
+    return {
+        "success": True,
+        "engine": used_engine,
+        "crs": "EPSG:4326",
+        "feature_count": len(features),
+        "geotiff_path": out_tif,
+        "geojson_path": out_geojson,
+        "features": features,
+    }
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(json.dumps({"success": False, "error": "Missing command"}))
+        sys.exit(1)
+    cmd = sys.argv[1].lower().strip()
+    payload = {}
+    if len(sys.argv) >= 3:
+        arg = sys.argv[2]
+        if os.path.isfile(arg):
+            with open(arg, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+        else:
+            payload = json.loads(arg)
+
     dispatch = {
         "engines": cmd_engines,
         "inspect": cmd_inspect,
@@ -706,6 +1004,8 @@ def main():
         "recommend": cmd_recommend,
         "hillshade": cmd_hillshade,
         "contours": cmd_contours,
+        "slope": cmd_slope,
+        "aspect": cmd_aspect,
         "derivative": cmd_derivative,
     }
     fn = dispatch.get(cmd)

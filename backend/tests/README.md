@@ -1,3 +1,22 @@
+# Stage 2 regression coverage
+
+Stage 3 adds `../api/overlays_test.go` for real overlay uploads, complete
+GeoPackage feature counts, wrong-content rejection/rollback, same-layer
+style/geometry, main-map references, scoped processing and source deletion.
+Rendered overlay coverage lives in `../../frontend/e2e/overlays.spec.js`.
+
+`../api/workspace_configuration_test.go` verifies validated partial updates, same-session references, clearing and retirement of the unsafe legacy map-config writer. `../repository/workspace_configuration_test.go` verifies detached snapshots, concurrent partial updates and dataset-deletion pruning. `../api/workspace_lifecycle_test.go` verifies scoped GIS/registry/basemap/job cleanup, output directories, shared-source protection, end aliases, expiration and a real cancelled worker that has not yet returned.
+
+---
+
+# Standalone migration tests
+
+`../api/standalone_test.go`, `../config/standalone_test.go` and `../storage/workspace_test.go` cover anonymous GIS creation, retired routes, real image upload/clear, resource limits, unsafe workspace IDs, cross-origin mutation rejection and isolated cleanup. Existing fixtures below test the legacy router; they are regression coverage and do not establish complete standalone acceptance.
+
+See `AUDIT_REPORT.md` and `FINAL_QA_REPORT.md` at the repository root for current status.
+
+---
+
 # Package: `tests`
 
 `workspace_registry_test.go` exercises GeoPackage upload, complete layer import,
