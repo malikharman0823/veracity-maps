@@ -22,6 +22,7 @@ func main() {
 	if err := cfg.Validate(); err != nil {
 		log.Fatalf("Invalid configuration: %v", err)
 	}
+	storage.CleanupAbandonedRunDirs(cfg.SessionStorageDir, cfg.SessionMaxLifetime)
 	sm, cleanupWorkspace, err := storage.NewTemporaryStorageManager(cfg.SessionStorageDir)
 	if err != nil {
 		log.Fatalf("Failed to initialize temporary workspace: %v", err)

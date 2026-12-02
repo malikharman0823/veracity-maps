@@ -45,15 +45,16 @@ type MTMapManifest struct {
 }
 
 type MTMapRasterEntry struct {
-	DatasetID    string                 `json:"dataset_id"`
-	Filename     string                 `json:"filename"`
-	ResourcePath string                 `json:"resource_path"`
-	CPPath       string                 `json:"control_points_path,omitempty"`
-	Bounds       []float64              `json:"bounds,omitempty"`
-	CRS          string                 `json:"crs"`
-	GeorefStatus string                 `json:"georeference_status"`
-	Metadata     map[string]interface{} `json:"metadata,omitempty"`
-	MapLayer     map[string]interface{} `json:"map_layer,omitempty"`
+	DatasetID       string                 `json:"dataset_id"`
+	Filename        string                 `json:"filename"`
+	ResourcePath    string                 `json:"resource_path"`
+	CPPath          string                 `json:"control_points_path,omitempty"`
+	TileURLTemplate string                 `json:"tile_url_template,omitempty"`
+	Bounds          []float64              `json:"bounds,omitempty"`
+	CRS             string                 `json:"crs"`
+	GeorefStatus    string                 `json:"georeference_status"`
+	Metadata        map[string]interface{} `json:"metadata,omitempty"`
+	MapLayer        map[string]interface{} `json:"map_layer,omitempty"`
 }
 
 type MTMapOverlayEntry struct {
@@ -219,16 +220,50 @@ func ExportMTMapPackage(
 				crs = c
 			}
 		}
+
+		// Bundle pre-rendered XYZ tiles from tiles_xyz/ if present for offline tile viewing
+		var tileTmpl string
+		tilesDir := filepath.Join(filepath.Dir(srcPath), "tiles_xyz")
+		if dirExists(tilesDir) {
+			bundledTiles := 0
+			_ = filepath.Walk(tilesDir, func(tp string, info os.FileInfo, wErr error) error {
+				if wErr != nil || info == nil || info.IsDir() {
+					return nil
+				}
+				ext := strings.ToLower(filepath.Ext(info.Name()))
+				if ext != ".png" && ext != ".jpg" && ext != ".jpeg" {
+					return nil
+				}
+				rel, rErr := filepath.Rel(tilesDir, tp)
+				if rErr != nil {
+					return nil
+				}
+				tb, rErr := os.ReadFile(tp)
+				if rErr != nil {
+					return nil
+				}
+				zipTilePath := path.Join("tiles", "raster", ds.ID, filepath.ToSlash(rel))
+				if addBytes(zipTilePath, tb) == nil {
+					bundledTiles++
+				}
+				return nil
+			})
+			if bundledTiles > 0 {
+				tileTmpl = path.Join("tiles", "raster", ds.ID, "{z}", "{x}", "{y}.png")
+			}
+		}
+
 		rasterEntries = append(rasterEntries, MTMapRasterEntry{
-			DatasetID:    ds.ID,
-			Filename:     ds.Filename,
-			ResourcePath: resPath,
-			CPPath:       cpPath,
-			Bounds:       b,
-			CRS:          crs,
-			GeorefStatus: ds.GeoreferenceStatus,
-			Metadata:     ds.ExtractedMetadata,
-			MapLayer:     ds.MapLayer,
+			DatasetID:       ds.ID,
+			Filename:        ds.Filename,
+			ResourcePath:    resPath,
+			CPPath:          cpPath,
+			TileURLTemplate: tileTmpl,
+			Bounds:          b,
+			CRS:             crs,
+			GeorefStatus:    ds.GeoreferenceStatus,
+			Metadata:        ds.ExtractedMetadata,
+			MapLayer:        ds.MapLayer,
 		})
 	}
 

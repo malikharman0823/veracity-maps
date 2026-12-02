@@ -20,18 +20,22 @@ function openOfflineDB() {
   })
 }
 
-export function buildOfflineResourceUrls(shareId, manifest) {
-  const urls = [`/shared/${encodeURIComponent(shareId)}`, `/shared/${encodeURIComponent(shareId)}/package.mtmap`]
+export function buildOfflineResourceUrls(shareId, manifest, apiBase = "") {
+  const base = String(apiBase || "").replace(/\/+$/, "")
+  const urls = [
+    `${base}/shared/${encodeURIComponent(shareId)}`,
+    `${base}/shared/${encodeURIComponent(shareId)}/package.mtmap`,
+  ]
   const overlays = Array.isArray(manifest?.overlays) ? manifest.overlays : []
   for (const ov of overlays) {
     if (ov?.resource_path) {
-      urls.push(`/shared/${encodeURIComponent(shareId)}/${ov.resource_path}`)
+      urls.push(`${base}/shared/${encodeURIComponent(shareId)}/${ov.resource_path}`)
     }
   }
   const rasters = Array.isArray(manifest?.rasters) ? manifest.rasters : []
   for (const r of rasters) {
     if (r?.resource_path) {
-      urls.push(`/shared/${encodeURIComponent(shareId)}/${r.resource_path}`)
+      urls.push(`${base}/shared/${encodeURIComponent(shareId)}/${r.resource_path}`)
     }
   }
   return Array.from(new Set(urls))
@@ -59,16 +63,17 @@ export async function listOfflineMaps() {
   }
 }
 
-export async function saveMapOffline(shareId, name, onProgress) {
+export async function saveMapOffline(shareId, name, onProgress, apiBase = "") {
   if (typeof caches === "undefined") {
     throw new Error("Browser Cache Storage is unavailable in this context")
   }
-  const manifestRes = await fetch(`/shared/${encodeURIComponent(shareId)}`)
+  const base = String(apiBase || "").replace(/\/+$/, "")
+  const manifestRes = await fetch(`${base}/shared/${encodeURIComponent(shareId)}`)
   if (!manifestRes.ok) {
     throw new Error("Failed to fetch shared map manifest")
   }
   const manifest = await manifestRes.clone().json()
-  const urls = buildOfflineResourceUrls(shareId, manifest)
+  const urls = buildOfflineResourceUrls(shareId, manifest, base)
   const cache = await caches.open(OFFLINE_MAPS_CACHE)
 
   let totalBytes = 0
@@ -135,4 +140,14 @@ export async function clearAllOfflineMaps() {
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error)
   })
+}
+
+export async function readCachedManifest(shareId, apiBase = "") {
+  if (typeof caches === "undefined") return null
+  const base = String(apiBase || "").replace(/\/+$/, "")
+  const url = `${base}/shared/${encodeURIComponent(shareId)}`
+  const cache = await caches.open(OFFLINE_MAPS_CACHE)
+  const hit = (await cache.match(url)) || (await cache.match(`/shared/${encodeURIComponent(shareId)}`))
+  if (!hit) return null
+  return hit.json()
 }

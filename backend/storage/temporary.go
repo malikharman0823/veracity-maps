@@ -43,6 +43,34 @@ func NewTemporaryStorageManager(baseDir string) (*StorageManager, func() error, 
 	return sm, cleanup, nil
 }
 
+// CleanupAbandonedRunDirs removes orphaned run-* directories inside baseDir
+// left behind by ungraceful process termination when older than maxAge.
+func CleanupAbandonedRunDirs(baseDir string, maxAge time.Duration) int {
+	if strings.TrimSpace(baseDir) == "" || maxAge <= 0 {
+		return 0
+	}
+	entries, err := os.ReadDir(baseDir)
+	if err != nil {
+		return 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "run-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		target := filepath.Join(baseDir, entry.Name())
+		if err := SafeRemoveAll(target); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
 func NewStorageManager(sessionDir, uploadDir, processedDir string) (*StorageManager, error) {
 	sm := &StorageManager{
 		BaseSessionDir: sessionDir,

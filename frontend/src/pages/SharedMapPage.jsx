@@ -2,11 +2,12 @@ import React, { useEffect, useRef, useState } from "react"
 import { useParams, Link } from "react-router-dom"
 import * as maplibregl from "maplibre-gl"
 import { Download, HardDriveDownload, Trash2, Layers, ArrowLeft, WifiOff } from "lucide-react"
-import { BASEMAP_ATTRIBUTION, BASEMAP_TILE_URL, getSharedMapManifest } from "../api"
+import { API_URL, BASEMAP_ATTRIBUTION, BASEMAP_TILE_URL, getSharedMapManifest } from "../api"
 import {
   saveMapOffline,
   listOfflineMaps,
   removeOfflineMap,
+  readCachedManifest,
   formatBytes,
 } from "../lib/offlineCache"
 
@@ -37,10 +38,14 @@ export default function SharedMapPage() {
     if (!id) return
     setLoading(true)
     Promise.all([
-      getSharedMapManifest(id),
+      getSharedMapManifest(id).catch(() => readCachedManifest(id, API_URL)),
       listOfflineMaps(),
     ])
       .then(([mf, cached]) => {
+        if (!mf) {
+          setError("Shared map not found or unavailable offline.")
+          return
+        }
         setManifest(mf)
         const vis = {}
         for (const ov of mf?.overlays || []) {
@@ -79,9 +84,44 @@ export default function SharedMapPage() {
       if (b) {
         map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 48, maxZoom: 16, duration: 0 })
       }
+      for (const r of manifest.rasters || []) {
+        try {
+          if (r.tile_url_template) {
+            const srcId = `shared-ras-tile-${r.dataset_id}`
+            map.addSource(srcId, {
+              type: "raster",
+              tiles: [`${API_URL}/shared/${encodeURIComponent(id)}/${r.tile_url_template}`],
+              tileSize: 256,
+              bounds: Array.isArray(r.bounds) && r.bounds.length === 4 ? r.bounds : undefined,
+            })
+            map.addLayer({ id: srcId, type: "raster", source: srcId })
+          } else if (r.resource_path) {
+            const coords =
+              Array.isArray(r.map_layer?.coordinates) && r.map_layer.coordinates.length === 4
+                ? r.map_layer.coordinates
+                : Array.isArray(r.bounds) && r.bounds.length === 4
+                  ? [
+                      [r.bounds[0], r.bounds[3]],
+                      [r.bounds[2], r.bounds[3]],
+                      [r.bounds[2], r.bounds[1]],
+                      [r.bounds[0], r.bounds[1]],
+                    ]
+                  : null
+            if (coords) {
+              const srcId = `shared-ras-img-${r.dataset_id}`
+              map.addSource(srcId, {
+                type: "image",
+                url: `${API_URL}/shared/${encodeURIComponent(id)}/${r.resource_path}`,
+                coordinates: coords,
+              })
+              map.addLayer({ id: srcId, type: "raster", source: srcId })
+            }
+          }
+        } catch {}
+      }
       for (const ov of manifest.overlays || []) {
         try {
-          const res = await fetch(`/shared/${encodeURIComponent(id)}/${ov.resource_path}`)
+          const res = await fetch(`${API_URL}/shared/${encodeURIComponent(id)}/${ov.resource_path}`)
           if (!res.ok) continue
           const fc = await res.json()
           const srcId = `shared-ov-${ov.layer_id}`
@@ -109,6 +149,34 @@ export default function SharedMapPage() {
           })
         } catch {}
       }
+      if (Array.isArray(manifest.icon_points) && manifest.icon_points.length > 0) {
+        try {
+          const iconFeatures = manifest.icon_points
+            .filter((ip) => Number.isFinite(ip?.longitude) && Number.isFinite(ip?.latitude))
+            .map((ip) => ({
+              type: "Feature",
+              geometry: { type: "Point", coordinates: [ip.longitude, ip.latitude] },
+              properties: { name: ip.name || "Landmark", description: ip.description || "" },
+            }))
+          if (iconFeatures.length > 0) {
+            map.addSource("shared-icon-points", {
+              type: "geojson",
+              data: { type: "FeatureCollection", features: iconFeatures },
+            })
+            map.addLayer({
+              id: "shared-icon-points-circle",
+              type: "circle",
+              source: "shared-icon-points",
+              paint: {
+                "circle-radius": 7,
+                "circle-color": "#f59e0b",
+                "circle-stroke-width": 2,
+                "circle-stroke-color": "#ffffff",
+              },
+            })
+          }
+        } catch {}
+      }
     })
     mapRef.current = map
     return () => {
@@ -132,7 +200,7 @@ export default function SharedMapPage() {
   const handleSaveOffline = async () => {
     setOfflineProgress({ percent: 0 })
     try {
-      const rec = await saveMapOffline(id, manifest?.name, (p) => setOfflineProgress(p))
+      const rec = await saveMapOffline(id, manifest?.name, (p) => setOfflineProgress(p), API_URL)
       setOfflineRecord(rec)
     } catch (err) {
       setError(err?.message || "Failed caching map offline")
@@ -184,7 +252,7 @@ export default function SharedMapPage() {
             </button>
           )}
           <a
-            href={`/shared/${encodeURIComponent(id)}/package.mtmap`}
+            href={`${API_URL}/shared/${encodeURIComponent(id)}/package.mtmap`}
             className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-xs font-medium flex items-center gap-1.5"
           >
             <Download className="size-3.5" />
