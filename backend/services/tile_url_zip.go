@@ -30,20 +30,61 @@ func CreateTileURLExportZIP(
 		return fmt.Errorf("no tiles available for ZIP export")
 	}
 
+	zw := zip.NewWriter(output)
+	if err := writeXtraMapCacheAssets(zw, req, len(tiles)); err != nil {
+		return err
+	}
+
+	// Add all downloaded tiles.
+	for _, tile := range tiles {
+		if err := addStoredTileToZipWriter(zw, tile.Path, tile.Data); err != nil {
+			return err
+		}
+	}
+
+	if err := zw.Close(); err != nil {
+		return fmt.Errorf("could not finalize ZIP: %w", err)
+	}
+
+	return nil
+}
+
+func addStoredTileToZipWriter(zw *zip.Writer, tilePath string, data []byte) error {
+	cleanPath := path.Clean(strings.ReplaceAll(tilePath, "\\", "/"))
+	if !validTileZipPath.MatchString(cleanPath) {
+		return fmt.Errorf("invalid tile ZIP path: %q", tilePath)
+	}
+
+	header := &zip.FileHeader{
+		Name:     cleanPath,
+		Method:   zip.Store,
+		Modified: time.Now().UTC(),
+	}
+
+	fileWriter, err := zw.CreateHeader(header)
+	if err != nil {
+		return fmt.Errorf("could not create ZIP entry %s: %w", cleanPath, err)
+	}
+
+	if _, err := fileWriter.Write(data); err != nil {
+		return fmt.Errorf("could not write tile %s: %w", cleanPath, err)
+	}
+
+	return nil
+}
+
+func writeXtraMapCacheAssets(zw *zip.Writer, req TileURLExportRequest, totalTiles int) error {
 	if len(req.Bounds) != 4 {
 		return fmt.Errorf("invalid geographic bounds")
 	}
 
-	west, south, east, north := req.Bounds[0],
-		req.Bounds[1], req.Bounds[2], req.Bounds[3]
+	west, south, east, north := req.Bounds[0], req.Bounds[1], req.Bounds[2], req.Bounds[3]
 
 	minZoom := 0
 	maxZoom := 21
-
 	if req.MinZoom != nil {
 		minZoom = *req.MinZoom
 	}
-
 	if req.MaxZoom != nil {
 		maxZoom = *req.MaxZoom
 	}
@@ -61,10 +102,11 @@ func CreateTileURLExportZIP(
 	centerLon := (west + east) / 2
 	centerLat := (south + north) / 2
 
-	// Create ZIP writer.
-	zw := zip.NewWriter(output)
+	sourceType := strings.ToLower(strings.TrimSpace(req.SourceType))
+	if sourceType == "" {
+		sourceType = "xyz"
+	}
 
-	// Write metadata.
 	metadata := map[string]interface{}{
 		"name":            req.Name,
 		"base_layer_name": req.Name,
@@ -86,7 +128,7 @@ func CreateTileURLExportZIP(
 		"profile":         "mercator",
 		"bounds":          []float64{west, south, east, north},
 		"crs":             "EPSG:3857",
-		"description":     fmt.Sprintf("Custom URL XYZ Basemap (%s, 256×256 PNG)", req.Name),
+		"description":     fmt.Sprintf("Custom URL %s Basemap (%s, 256×256 PNG)", strings.ToUpper(sourceType), req.Name),
 		"attribution":     attribution,
 		"created_at":      time.Now().UTC().Format(time.RFC3339),
 		"source_layers": []map[string]interface{}{
@@ -94,12 +136,12 @@ func CreateTileURLExportZIP(
 				"crs":         "EPSG:3857",
 				"id":          req.ID,
 				"name":        req.Name,
-				"source_type": "xyz",
+				"source_type": sourceType,
 			},
 		},
 		"export_statistics": map[string]interface{}{
-			"total_tiles":   len(tiles),
-			"written_tiles": len(tiles),
+			"total_tiles":   totalTiles,
+			"written_tiles": totalTiles,
 			"min_zoom":      minZoom,
 			"max_zoom":      maxZoom,
 			"zoom_range":    fmt.Sprintf("%d-%d", minZoom, maxZoom),
@@ -111,89 +153,21 @@ func CreateTileURLExportZIP(
 		return fmt.Errorf("could not encode metadata: %w", err)
 	}
 
-	if err := addBytesToZipWriter(
-		zw,
-		"metadata.json",
-		metadataBytes,
-	); err != nil {
+	if err := addBytesToZipWriter(zw, "metadata.json", metadataBytes); err != nil {
 		return err
 	}
 
-	// Generate the same XML structure as the existing exporter.
-	xmlContent := buildBaseLayerTileMapResourceXML(
-		req.Name,
-		req.Bounds,
-		minZoom,
-		maxZoom,
-	)
-
-	if err := addBytesToZipWriter(
-		zw,
-		"tilemapresource.xml",
-		[]byte(xmlContent),
-	); err != nil {
+	xmlContent := buildBaseLayerTileMapResourceXML(req.Name, req.Bounds, minZoom, maxZoom)
+	if err := addBytesToZipWriter(zw, "tilemapresource.xml", []byte(xmlContent)); err != nil {
 		return err
 	}
 
-	// Generate the offline viewer HTML.
-	htmlContent := buildOfflineBaseLayerViewerHTML(
-		req.Name,
-		attribution,
-		req.Bounds,
-		minZoom,
-		maxZoom,
-		initialZoom,
-	)
-
-	if err := addBytesToZipWriter(
-		zw,
-		"leaflet.html",
-		[]byte(htmlContent),
-	); err != nil {
+	htmlContent := buildOfflineBaseLayerViewerHTML(req.Name, attribution, req.Bounds, minZoom, maxZoom, initialZoom)
+	if err := addBytesToZipWriter(zw, "leaflet.html", []byte(htmlContent)); err != nil {
 		return err
 	}
-
-	if err := addBytesToZipWriter(
-		zw,
-		"index.html",
-		[]byte(htmlContent),
-	); err != nil {
+	if err := addBytesToZipWriter(zw, "index.html", []byte(htmlContent)); err != nil {
 		return err
-	}
-
-	// Add all downloaded tiles.
-	for _, tile := range tiles {
-		cleanPath := path.Clean(strings.ReplaceAll(tile.Path, "\\", "/"))
-		if !validTileZipPath.MatchString(cleanPath) {
-			return fmt.Errorf("invalid tile ZIP path: %q", tile.Path)
-		}
-
-		header := &zip.FileHeader{
-			Name:     cleanPath,
-			Method:   zip.Store,
-			Modified: time.Now().UTC(),
-		}
-
-		fileWriter, err := zw.CreateHeader(header)
-		if err != nil {
-			return fmt.Errorf(
-				"could not create ZIP entry %s: %w",
-				tile.Path,
-				err,
-			)
-		}
-
-		if _, err := fileWriter.Write(tile.Data); err != nil {
-			return fmt.Errorf(
-				"could not write tile %s: %w",
-				tile.Path,
-				err,
-			)
-		}
-	}
-
-	if err := zw.Close(); err != nil {
-		return fmt.Errorf("could not finalize ZIP: %w", err)
 	}
 
 	return nil

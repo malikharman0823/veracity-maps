@@ -32,8 +32,8 @@ func NormalizeTileURLTemplate(template string) string {
 func ValidateTileURLExportRequest(req TileURLExportRequest) error {
 	sourceType := strings.ToLower(strings.TrimSpace(req.SourceType))
 
-	if sourceType != "xyz" {
-		return fmt.Errorf("currently only XYZ tile sources are supported")
+	if sourceType != "xyz" && sourceType != "tms" {
+		return fmt.Errorf("currently only XYZ and TMS tile sources are supported")
 	}
 
 	if strings.TrimSpace(req.Name) == "" {
@@ -50,19 +50,23 @@ func ValidateTileURLExportRequest(req TileURLExportRequest) error {
 		return fmt.Errorf("tile URL template is required")
 	}
 
-	for _, placeholder := range []string{"{z}", "{x}", "{y}"} {
-		if strings.Count(template, placeholder) != 1 {
-			return fmt.Errorf(
-				"URL template must contain exactly one %s placeholder",
-				placeholder,
-			)
-		}
+	if strings.Count(template, "{z}") != 1 {
+		return fmt.Errorf("URL template must contain exactly one {z} placeholder")
+	}
+	if strings.Count(template, "{x}") != 1 {
+		return fmt.Errorf("URL template must contain exactly one {x} placeholder")
+	}
+	yCount := strings.Count(template, "{y}")
+	negYCount := strings.Count(template, "{-y}")
+	if yCount+negYCount != 1 {
+		return fmt.Errorf("URL template must contain exactly one {y} or {-y} placeholder")
 	}
 
 	testURL := strings.NewReplacer(
 		"{z}", "10",
 		"{x}", "512",
 		"{y}", "384",
+		"{-y}", "384",
 	).Replace(template)
 
 	parsedURL, err := url.Parse(testURL)

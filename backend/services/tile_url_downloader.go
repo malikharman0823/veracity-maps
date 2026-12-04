@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/png"
+	_ "image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/malikharman0823/veracity-maps/services/tileauth"
 )
 
 const maxTileResponseSize = 10 * 1024 * 1024 // 10 MB
@@ -23,7 +27,18 @@ func FetchXYZTile(
 	urlTemplate string,
 	z, x, y int,
 ) ([]byte, error) {
+	return FetchTileWithOptions(ctx, client, urlTemplate, z, x, y, nil, 0)
+}
 
+// FetchTileWithOptions downloads and validates one XYZ or TMS tile with optional auth and retries.
+func FetchTileWithOptions(
+	ctx context.Context,
+	client *http.Client,
+	urlTemplate string,
+	z, x, y int,
+	auth *tileauth.AppliedAuth,
+	maxRetries int,
+) ([]byte, error) {
 	if client == nil {
 		return nil, fmt.Errorf("HTTP client is required")
 	}
@@ -32,96 +47,142 @@ func FetchXYZTile(
 		return nil, fmt.Errorf("tile coordinates cannot be negative")
 	}
 
-	// Normalize encoded placeholders.
-	urlTemplate = NormalizeTileURLTemplate(urlTemplate)
+	urlTemplate = tileauth.NormalizeTemplate(urlTemplate)
+	tmsY := (1 << uint(z)) - 1 - y
 
-	// Replace XYZ placeholders.
 	tileURL := strings.NewReplacer(
 		"{z}", strconv.Itoa(z),
 		"{x}", strconv.Itoa(x),
 		"{y}", strconv.Itoa(y),
+		"{-y}", strconv.Itoa(tmsY),
 	).Replace(urlTemplate)
 
-	// Validate the final tile URL.
+	var err error
+	tileURL, err = auth.ApplyToURL(tileURL)
+	if err != nil {
+		return nil, err
+	}
+
 	if err := ValidateTileServerURL(tileURL); err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		tileURL,
-		nil,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("could not create tile request: %w", err)
+	var lastErr error
+	attempts := maxRetries + 1
+	if attempts < 1 {
+		attempts = 1
 	}
 
-	req.Header.Set("Accept", "image/png")
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(1<<uint(attempt-1)) * 250 * time.Millisecond
+			if backoff > 4*time.Second {
+				backoff = 4 * time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(backoff):
+			}
+		}
+
+		data, retryable, err := fetchTileOnce(ctx, client, tileURL, auth)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			break
+		}
+	}
+
+	return nil, lastErr
+}
+
+func fetchTileOnce(
+	ctx context.Context,
+	client *http.Client,
+	tileURL string,
+	auth *tileauth.AppliedAuth,
+) ([]byte, bool, error) {
+	if auth != nil {
+		if err := auth.EnsureValidToken(ctx); err != nil {
+			return nil, false, fmt.Errorf("authentication refresh failed: %s", auth.Redact(err.Error()))
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tileURL, nil)
+	if err != nil {
+		return nil, false, fmt.Errorf("could not create tile request: %s", auth.Redact(err.Error()))
+	}
+
+	req.Header.Set("Accept", "image/png,image/jpeg,image/*")
 	req.Header.Set("User-Agent", "VeracityMaps-TileExporter/1.0")
+	auth.ApplyToRequest(req)
 
 	resp, err := client.Do(req)
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
-			return nil, fmt.Errorf("tile download failed: %w", urlErr.Err)
+			return nil, ctx.Err() == nil, fmt.Errorf("tile download failed: %s", auth.Redact(urlErr.Err.Error()))
 		}
-		return nil, fmt.Errorf("tile download failed: %w", err)
+		return nil, ctx.Err() == nil, fmt.Errorf("tile download failed: %s", auth.Redact(err.Error()))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf(
-			"tile server returned HTTP status %d",
-			resp.StatusCode,
-		)
+		retryable := resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode >= 500
+		return nil, retryable, fmt.Errorf("tile server returned HTTP status %d", resp.StatusCode)
 	}
 
 	if resp.ContentLength > maxTileResponseSize {
-		return nil, fmt.Errorf("tile response exceeds the 10 MB limit")
+		return nil, false, fmt.Errorf("tile response exceeds the 10 MB limit")
 	}
 
-	// Read at most 10 MB + 1 byte to detect oversized responses.
-	data, err := io.ReadAll(
-		io.LimitReader(resp.Body, maxTileResponseSize+1),
-	)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTileResponseSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("could not read tile response: %w", err)
+		return nil, true, fmt.Errorf("could not read tile response: %s", auth.Redact(err.Error()))
 	}
 
 	if len(data) == 0 {
-		return nil, fmt.Errorf("tile server returned an empty response")
+		return nil, false, fmt.Errorf("tile server returned an empty response")
 	}
-
 	if len(data) > maxTileResponseSize {
-		return nil, fmt.Errorf("tile response exceeds the 10 MB limit")
+		return nil, false, fmt.Errorf("tile response exceeds the 10 MB limit")
 	}
 
-	// Verify PNG signature.
-	if !bytes.HasPrefix(data, []byte{
-		0x89, 0x50, 0x4E, 0x47,
-		0x0D, 0x0A, 0x1A, 0x0A,
-	}) {
-		return nil, fmt.Errorf("tile response is not a valid PNG")
-	}
-
-	// Read image dimensions without decoding the entire image.
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("could not decode tile image: %w", err)
-	}
-
-	if format != "png" {
-		return nil, fmt.Errorf("only PNG tiles are currently supported")
+		return nil, false, fmt.Errorf("tile response is not a valid PNG: %w", err)
 	}
 
 	if config.Width != 256 || config.Height != 256 {
-		return nil, fmt.Errorf(
+		return nil, false, fmt.Errorf(
 			"invalid tile dimensions: expected 256x256, received %dx%d",
 			config.Width,
 			config.Height,
 		)
 	}
 
-	return data, nil
+	if format == "png" {
+		if !bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+			return nil, false, fmt.Errorf("tile response is not a valid PNG")
+		}
+		return data, false, nil
+	}
+
+	if format == "jpeg" {
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, false, fmt.Errorf("could not decode JPEG tile: %w", err)
+		}
+		var pngBuf bytes.Buffer
+		if err := png.Encode(&pngBuf, img); err != nil {
+			return nil, false, fmt.Errorf("could not convert JPEG tile to PNG: %w", err)
+		}
+		return pngBuf.Bytes(), false, nil
+	}
+
+	return nil, false, fmt.Errorf("only PNG and JPEG tiles are currently supported (got %s)", format)
 }
