@@ -41,16 +41,30 @@ func isAllowedOrigin(origin string, r *http.Request) bool {
 		return false
 	}
 
-	if r != nil && r.Host != "" && strings.EqualFold(u.Host, r.Host) {
-		return true
+	if r != nil && r.Host != "" {
+		if strings.EqualFold(u.Host, r.Host) {
+			return true
+		}
+		reqHost := r.Host
+		if rh, _, splitErr := net.SplitHostPort(r.Host); splitErr == nil {
+			reqHost = rh
+		}
+		if strings.EqualFold(u.Hostname(), strings.Trim(reqHost, "[]")) {
+			return true
+		}
 	}
 
 	host := strings.ToLower(u.Hostname())
 	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
 		return true
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		return true
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() {
+			return true
+		}
+		if ip.IsPrivate() && !strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production") {
+			return true
+		}
 	}
 
 	normalizedOrigin := strings.ToLower(u.Scheme + "://" + u.Host)

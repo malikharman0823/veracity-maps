@@ -713,19 +713,6 @@ func (s *ExportService) renderRasterXYZTiles(ctx context.Context, imagePath stri
 	return int(completedCount), int(emptySkippedCount)
 }
 
-type pythonVectorTileResult struct {
-	Success      bool   `json:"success"`
-	LayerName    string `json:"layer_name"`
-	FeatureCount int    `json:"feature_count"`
-	TileCount    int    `json:"tile_count"`
-	GeometryType string `json:"geometry_type,omitempty"`
-	GeoJSONFile  string `json:"geojson_file,omitempty"`
-	MinZoom      int    `json:"min_zoom"`
-	MaxZoom      int    `json:"max_zoom"`
-	OutDir       string `json:"out_dir"`
-	Error        string `json:"error,omitempty"`
-}
-
 func clampInt(val, min, max int) int {
 	if val < min {
 		return min

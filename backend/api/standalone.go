@@ -82,6 +82,22 @@ func (rt *Router) routeStandalone(w http.ResponseWriter, r *http.Request, path s
 		rt.workspaceConfiguration(w, r)
 		return true
 	}
+	if strings.HasPrefix(path, "/arcgis/rest/services/") && rt.baseLayerH != nil {
+		if rt.routeArcGISRestService(w, r, path) {
+			return true
+		}
+	}
+	if path == "/api/export/base-layer" && rt.baseLayerH != nil {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, rt.maxRequestBytes)
+		}
+		rt.baseLayerH.ExportBaseLayer(w, r, requestUserID(r))
+		return true
+	}
+	if path == "/api/export/base-layer/progress" && rt.baseLayerH != nil {
+		rt.baseLayerH.ExportBaseLayerProgress(w, r)
+		return true
+	}
 	if (path == "/api/export" || path == "/api/export/custom-local-tiles" || path == "/export/custom-local-tiles") && rt.localExportH != nil {
 		if r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, rt.maxRequestBytes)

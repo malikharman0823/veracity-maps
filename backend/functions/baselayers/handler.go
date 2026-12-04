@@ -3,7 +3,12 @@ package baselayers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 
 	"github.com/malikharman0823/veracity-maps/models"
 	"github.com/malikharman0823/veracity-maps/services"
@@ -232,4 +237,208 @@ func (h *Handler) GetMapView(w http.ResponseWriter, r *http.Request, viewType st
 	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
 		"map_view": view,
 	})
+}
+
+// MapplsSDKConfig handles GET /api/base-layers/mappls/sdk-config.
+func (h *Handler) MapplsSDKConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil, nil)
+		return
+	}
+	cfg := h.svc.GetMapplsSDKConfig(r.Context())
+	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
+		"config": cfg,
+	})
+}
+
+// MapplsUjjainWMSTile handles GET /api/base-layers/mappls_ujjain_cctv/wms-tile.
+func (h *Handler) MapplsUjjainWMSTile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil, nil)
+		return
+	}
+	q := r.URL.Query()
+	bbox := q.Get("bbox")
+	if bbox == "" {
+		bbox = q.Get("BBOX")
+	}
+	srs := q.Get("srs")
+	if srs == "" {
+		srs = q.Get("SRS")
+	}
+	width, _ := strconv.Atoi(q.Get("width"))
+	if width == 0 {
+		width, _ = strconv.Atoi(q.Get("WIDTH"))
+	}
+	height, _ := strconv.Atoi(q.Get("height"))
+	if height == 0 {
+		height, _ = strconv.Atoi(q.Get("HEIGHT"))
+	}
+
+	pngBytes, status, err := services.FetchUjjainWMSTile(r.Context(), bbox, width, height, srs)
+	if err != nil {
+		if status < 400 {
+			status = http.StatusBadGateway
+		}
+		models.WriteError(w, status, "WMS_TILE_ERROR", err.Error(), nil, nil)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=120")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pngBytes)
+}
+
+// ExportBaseLayer handles POST /api/export/base-layer and streams Custom_Base_Layer.zip.
+func (h *Handler) ExportBaseLayer(w http.ResponseWriter, r *http.Request, userID string) {
+	if r.Method != http.MethodPost {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is supported", nil, nil)
+		return
+	}
+	var req services.BaseLayerExportRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid base-layer export request payload", err.Error(), nil)
+			return
+		}
+	}
+	normFmt := strings.ToLower(strings.TrimSpace(req.Format))
+	if normFmt != "" && normFmt != "custom_local_tiles" && normFmt != "xtramapcache" {
+		models.WriteError(w, http.StatusBadRequest, "INVALID_EXPORT_FORMAT", fmt.Sprintf("Unsupported export format %q; supported formats are custom_local_tiles and xtramapcache", req.Format), nil, nil)
+		return
+	}
+	res, err := h.svc.GenerateCustomBaseLayerExport(r.Context(), userID, req)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	defer os.Remove(res.ZipPath)
+
+	f, err := os.Open(res.ZipPath)
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to open generated base-layer archive", err.Error(), nil)
+		return
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		models.WriteError(w, http.StatusInternalServerError, "STORAGE_ERROR", "Failed to stat generated base-layer archive", err.Error(), nil)
+		return
+	}
+
+	filename := res.Filename
+	if filename == "" {
+		filename = "Custom_Base_Layer.zip"
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}
+
+// ExportBaseLayerProgress handles GET /api/export/base-layer/progress?export_id=...
+func (h *Handler) ExportBaseLayerProgress(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET method is supported", nil, nil)
+		return
+	}
+	exportID := strings.TrimSpace(r.URL.Query().Get("export_id"))
+	if exportID == "" {
+		models.WriteError(w, http.StatusBadRequest, "MISSING_EXPORT_ID", "export_id query parameter is required", nil, nil)
+		return
+	}
+	progress, ok := services.GetBaseLayerExportProgress(exportID)
+	if !ok {
+		models.WriteJSON(w, http.StatusOK, map[string]interface{}{
+			"progress": services.BaseLayerExportProgress{
+				ExportID: exportID,
+				Status:   "preparing",
+			},
+		})
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
+		"progress": progress,
+	})
+}
+
+// ArcGISMapServerMetadata handles GET /arcgis/rest/services/:serviceName/MapServer.
+func (h *Handler) ArcGISMapServerMetadata(w http.ResponseWriter, r *http.Request, userID, serviceName string) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET method is supported", nil, nil)
+		return
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	baseURL := ""
+	if r.Host != "" {
+		baseURL = scheme + "://" + r.Host
+	}
+	meta, err := h.svc.BuildArcGISMapServerMetadata(r.Context(), userID, serviceName, baseURL)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(meta)
+}
+
+// ArcGISMapServerTile handles GET /arcgis/rest/services/:serviceName/MapServer/tile/:z/:y/:x.
+// Note ArcGIS REST URL order is z / y (row) / x (column).
+func (h *Handler) ArcGISMapServerTile(w http.ResponseWriter, r *http.Request, userID, serviceName, zStr, yStr, xStr string) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET method is supported", nil, nil)
+		return
+	}
+	trimmedZ := strings.TrimSpace(zStr)
+	trimmedY := strings.TrimSpace(yStr)
+	trimmedX := strings.TrimSuffix(strings.TrimSpace(xStr), ".png")
+
+	var z, y, x int
+	var isTemplateSample bool
+	if trimmedZ == "{0}" && trimmedY == "{2}" && trimmedX == "{1}" {
+		bl, err := h.svc.GetBaseLayer(r.Context(), userID, serviceName)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		z, x, y = services.DefaultSampleTileForBaseLayer(bl, 12)
+		isTemplateSample = true
+	} else {
+		var zErr, yErr, xErr error
+		z, zErr = strconv.Atoi(trimmedZ)
+		y, yErr = strconv.Atoi(trimmedY)
+		x, xErr = strconv.Atoi(trimmedX)
+		if zErr != nil || yErr != nil || xErr != nil {
+			models.WriteError(w, http.StatusBadRequest, "INVALID_TILE_COORDS", "Tile coordinates z, y, x must be integers", nil, nil)
+			return
+		}
+	}
+
+	pngBytes, cacheHit, err := h.svc.RenderBaseLayerTile(r.Context(), userID, serviceName, z, x, y)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	if isTemplateSample {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Tile-Template-Sample", "true")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+	}
+	if cacheHit {
+		w.Header().Set("X-Tile-Cache", "HIT")
+	} else {
+		w.Header().Set("X-Tile-Cache", "MISS")
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(pngBytes)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pngBytes)
 }

@@ -317,6 +317,19 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 	//   GET    /tiles/{map_id}/raster/{layer_id}/{z}/{x}/{y}.{png|jpg}
 	//   GET    /tiles/{map_id}/vector/{layer_id}/{z}/{x}/{y}.pbf
 	if rt.publishH != nil {
+		if strings.HasPrefix(path, "/arcgis/rest/services/") && rt.baseLayerH != nil {
+			if rt.routeArcGISRestService(w, r, path) {
+				return
+			}
+		}
+		if path == "/api/export/base-layer" && rt.baseLayerH != nil {
+			rt.baseLayerH.ExportBaseLayer(w, r, requestUserID(r))
+			return
+		}
+		if path == "/api/export/base-layer/progress" && rt.baseLayerH != nil {
+			rt.baseLayerH.ExportBaseLayerProgress(w, r)
+			return
+		}
 		if path == "/api/export/custom-local-tiles" || path == "/export/custom-local-tiles" {
 			user := GetUser(r)
 			sessionID := strings.TrimSpace(r.Header.Get("X-Session-ID"))
@@ -485,6 +498,10 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			rt.baseLayerH.ListOrCreateBaseLayers(w, r, requestUserID(r))
 			return
 		}
+		if path == "/api/base-layers/mappls/sdk-config" {
+			rt.baseLayerH.MapplsSDKConfig(w, r)
+			return
+		}
 		sub := strings.TrimPrefix(path, "/api/base-layers/")
 		parts := strings.Split(sub, "/")
 		if len(parts) == 1 && parts[0] != "" {
@@ -499,6 +516,16 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			case "validate":
 				rt.baseLayerH.ValidateBaseLayer(w, r, requestUserID(r), parts[0])
 				return
+			case "sdk-config":
+				if parts[0] == "mappls" {
+					rt.baseLayerH.MapplsSDKConfig(w, r)
+					return
+				}
+			case "wms-tile":
+				if parts[0] == models.BaseLayerIDMapplsUjjainCCTV {
+					rt.baseLayerH.MapplsUjjainWMSTile(w, r)
+					return
+				}
 			}
 		}
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Base layer endpoint not found", nil, nil)
@@ -2213,9 +2240,35 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if path == "/favicon.ico" && r.Method == http.MethodGet {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	if serveSPA(w, r) {
 		return
 	}
 
 	models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Endpoint not found: "+r.URL.Path, nil, nil)
+}
+
+// routeArcGISRestService dispatches ArcGIS REST MapServer metadata and /tile/{z}/{y}/{x} requests.
+func (rt *Router) routeArcGISRestService(w http.ResponseWriter, r *http.Request, path string) bool {
+	if rt.baseLayerH == nil || !strings.HasPrefix(path, "/arcgis/rest/services/") {
+		return false
+	}
+	sub := strings.TrimPrefix(path, "/arcgis/rest/services/")
+	parts := strings.Split(strings.Trim(sub, "/"), "/")
+	// Expected:
+	//   {serviceName}/MapServer
+	//   {serviceName}/MapServer/tile/{z}/{y}/{x}
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "MapServer" {
+		rt.baseLayerH.ArcGISMapServerMetadata(w, r, requestUserID(r), parts[0])
+		return true
+	}
+	if len(parts) == 6 && parts[0] != "" && parts[1] == "MapServer" && parts[2] == "tile" {
+		rt.baseLayerH.ArcGISMapServerTile(w, r, requestUserID(r), parts[0], parts[3], parts[4], parts[5])
+		return true
+	}
+	return false
 }

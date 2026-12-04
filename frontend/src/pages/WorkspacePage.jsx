@@ -446,6 +446,12 @@ export default function WorkspacePage() {
   const [baseLayerModalOpen, setBaseLayerModalOpen] = useState(false)
   const [baseLayerModalMode, setBaseLayerModalMode] = useState("select")
   const [baseLayerFitTrigger, setBaseLayerFitTrigger] = useState(0)
+  const [mapplsWmsVisible, setMapplsWmsVisible] = useState(true)
+  const [mapplsWmsOpacity, setMapplsWmsOpacity] = useState(1.0)
+  const [mapplsWmsReloadTick, setMapplsWmsReloadTick] = useState(0)
+  const [mapplsSdkKey, setMapplsSdkKey] = useState("")
+  const [mapplsWmsToken, setMapplsWmsToken] = useState("")
+  const [mapplsStatus, setMapplsStatus] = useState(null)
 
   const refreshBaseLayerState = useCallback(
     async (wsKey) => {
@@ -458,7 +464,12 @@ export default function WorkspacePage() {
           getWorkspaceMapView(wsKey).catch(() => null),
         ])
         if (viewsRes?.map_views?.length) setMapViews(viewsRes.map_views)
-        if (libRes?.base_layers) setCustomBaseLayers(libRes.base_layers)
+        if (libRes?.base_layers) {
+          setCustomBaseLayers((prev) => [
+            ...prev.filter((l) => l.source_type === "wms"),
+            ...libRes.base_layers,
+          ])
+        }
         const wbl = wsBlRes?.workspace_base_layer
         if (wbl) {
           setActiveBaseLayer(wbl.base_layer || null)
@@ -514,15 +525,20 @@ export default function WorkspacePage() {
 
   const handleSelectCustomBaseLayer = async (bl) => {
     if (!bl) return
+    const nextView = bl.id === "mappls_ujjain_cctv" ? "mappls_ujjain_cctv" : "custom"
     setActiveBaseLayer(bl)
-    setMapViewPrefs((prev) => ({ ...prev, view_type: "custom", base_layer_visible: true }))
+    setMapViewPrefs((prev) => ({ ...prev, view_type: nextView, base_layer_visible: true }))
     setBaseLayerFitTrigger((n) => n + 1)
+    if (bl.source_type === "wms") {
+      notifyGIS(`Switched base layer to "${bl.name}"`)
+      return
+    }
     if (!gisMapId) return
     try {
       await selectWorkspaceBaseLayer(gisMapId, {
         base_layer_type: "custom",
         base_layer_id: bl.id,
-        selected_view: "custom",
+        selected_view: nextView,
       })
       notifyGIS(`Switched base layer to "${bl.name}"`)
     } catch {}
@@ -1410,6 +1426,16 @@ export default function WorkspacePage() {
                       onRasterImageUpdated={handleRasterImageUpdated}
                       onCollapse={() => handleTogglePanel("layers")}
                       notify={notifyGIS}
+                      mapplsWmsVisible={mapplsWmsVisible}
+                      mapplsWmsOpacity={mapplsWmsOpacity}
+                      mapplsStatus={mapplsStatus}
+                      onToggleMapplsWmsVisible={() => setMapplsWmsVisible((v) => !v)}
+                      onChangeMapplsWmsOpacity={setMapplsWmsOpacity}
+                      onReloadMapplsWms={() => setMapplsWmsReloadTick((n) => n + 1)}
+                      onSetMapplsCredentials={({ sdkKey, wmsToken }) => {
+                        if (sdkKey !== undefined) setMapplsSdkKey(sdkKey)
+                        if (wmsToken !== undefined) setMapplsWmsToken(wmsToken)
+                      }}
                     />
                   </div>
                 )}
@@ -1481,6 +1507,13 @@ export default function WorkspacePage() {
                   setBaseLayerModalMode("upload")
                   setBaseLayerModalOpen(true)
                 }}
+                mapplsWmsVisible={mapplsWmsVisible}
+                mapplsWmsOpacity={mapplsWmsOpacity}
+                mapplsWmsReloadTick={mapplsWmsReloadTick}
+                mapplsSdkKey={mapplsSdkKey}
+                mapplsWmsToken={mapplsWmsToken}
+                onMapplsStatusChange={setMapplsStatus}
+                notify={notifyGIS}
               />
 
               {mapInstance && (
@@ -1859,23 +1892,40 @@ export default function WorkspacePage() {
         initialMode={baseLayerModalMode}
         workspaceId={gisMapId}
         workspaceName={workspaceDisplayName}
+        wmsCustomLayers={customBaseLayers.filter((l) => l.source_type === "wms")}
         onCancel={() => setBaseLayerModalOpen(false)}
         onConfirmed={({ baseLayer, baseLayerType }) => {
           setBaseLayerModalOpen(false)
           setActiveBaseLayer(baseLayer)
+          if (baseLayer?.source_type === "wms") {
+            setCustomBaseLayers((prev) => [
+              baseLayer,
+              ...prev.filter((l) => l.id !== baseLayer.id),
+            ])
+          }
           setMapViewPrefs((prev) => ({
             ...prev,
-            view_type: baseLayerType === "custom" ? "custom" : "world",
+            view_type:
+              baseLayerType === "mappls" || baseLayerType === "mappls_ujjain_cctv"
+                ? baseLayerType
+                : baseLayerType === "custom"
+                  ? "custom"
+                  : "world",
             base_layer_visible: true,
           }))
           if (baseLayerType === "custom") setBaseLayerFitTrigger((n) => n + 1)
           listBaseLayers()
             .then((res) => {
-              if (res?.base_layers) setCustomBaseLayers(res.base_layers)
+              if (res?.base_layers) {
+                setCustomBaseLayers((prev) => [
+                  ...prev.filter((l) => l.source_type === "wms"),
+                  ...res.base_layers,
+                ])
+              }
             })
             .catch(() => {})
           notifyGIS(
-            baseLayerType === "custom"
+            baseLayerType === "custom" || baseLayerType === "mappls_ujjain_cctv" || baseLayerType === "mappls"
               ? `Base layer set to "${baseLayer?.name}"`
               : "Base layer set to Default World Map"
           )

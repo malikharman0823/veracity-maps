@@ -22,6 +22,7 @@ import {
   X,
   FolderPlus,
   ArrowUpDown,
+  RefreshCw,
 } from "lucide-react"
 import {
   createMapLayer,
@@ -63,6 +64,13 @@ export default function ThreeGroupLayersPanel({
   onRasterImageUpdated,
   onCollapse,
   notify,
+  mapplsWmsVisible = true,
+  mapplsWmsOpacity = 1.0,
+  mapplsStatus = null,
+  onToggleMapplsWmsVisible,
+  onChangeMapplsWmsOpacity,
+  onReloadMapplsWms,
+  onSetMapplsCredentials,
 }) {
   const [expandedGroups, setExpandedGroups] = useState({
     vector: true,
@@ -827,6 +835,83 @@ export default function ThreeGroupLayersPanel({
                 />
                 <span className="font-mono w-7 text-right">{Math.round(baseOpacity * 100)}%</span>
               </div>
+
+              {(activeBaseLayer?.id === "mappls_ujjain_cctv" ||
+                mapViewPrefs?.view_type === "mappls_ujjain_cctv" ||
+                activeBaseLayer?.id === "mappls" ||
+                mapViewPrefs?.view_type === "mappls") && (
+                <div className="mt-2 pt-2 border-t border-neutral-200 dark:border-[#2c2c2c] space-y-1.5">
+                  {(activeBaseLayer?.id === "mappls_ujjain_cctv" ||
+                    mapViewPrefs?.view_type === "mappls_ujjain_cctv") && (
+                    <>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onToggleMapplsWmsVisible}
+                          className="inline-flex items-center gap-1.5 text-[10.5px] font-medium text-neutral-700 dark:text-neutral-200 hover:text-[#3ecf8e] cursor-pointer"
+                        >
+                          {mapplsWmsVisible ? (
+                            <Eye className="size-3 text-[#3ecf8e]" />
+                          ) : (
+                            <EyeOff className="size-3 opacity-50" />
+                          )}
+                          <span>Ujjain CCTV WMS</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onReloadMapplsWms}
+                          title="Reload Ujjain CCTV WMS overlay"
+                          className="p-1 rounded hover:bg-neutral-200 dark:hover:bg-[#2c2c2c] text-neutral-500 hover:text-[#3ecf8e] cursor-pointer"
+                        >
+                          <RefreshCw className="size-3" />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px] text-neutral-500">
+                        <span>WMS</span>
+                        <input
+                          type="range"
+                          min="0"
+                          max="100"
+                          value={Math.round(mapplsWmsOpacity * 100)}
+                          onChange={(e) =>
+                            onChangeMapplsWmsOpacity?.(Math.max(0, Math.min(1, Number(e.target.value) / 100)))
+                          }
+                          className="flex-1 accent-[#3ecf8e] h-1"
+                        />
+                        <span className="font-mono w-7 text-right">{Math.round(mapplsWmsOpacity * 100)}%</span>
+                      </div>
+                    </>
+                  )}
+                  {mapplsStatus?.error && (
+                    <div className="text-[10px] text-red-500 leading-snug">
+                      {mapplsStatus.error}
+                    </div>
+                  )}
+                  {!mapplsStatus?.error && mapplsStatus?.wmsError && (
+                    <div className="text-[10px] text-amber-500 leading-snug">
+                      Partial load (Mappls active): {mapplsStatus.wmsError}
+                    </div>
+                  )}
+                  {(mapplsStatus?.error || mapplsStatus?.wmsError) && onSetMapplsCredentials && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const sdk = window.prompt("Enter Mappls SDK Key (session only, optional):")
+                        const wms = window.prompt("Enter Ujjain CCTV WMS Bearer Token (session only, optional):")
+                        if (sdk !== null || wms !== null) {
+                          onSetMapplsCredentials({
+                            ...(sdk ? { sdkKey: sdk } : {}),
+                            ...(wms ? { wmsToken: wms } : {}),
+                          })
+                        }
+                      }}
+                      className="w-full py-1 rounded bg-neutral-200 dark:bg-[#2a2a2a] hover:bg-[#3ecf8e] hover:text-[#141414] text-[10px] font-semibold cursor-pointer"
+                    >
+                      Configure Session Credentials
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

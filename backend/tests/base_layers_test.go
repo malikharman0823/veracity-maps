@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,8 +92,8 @@ func TestBaseLayersAndMapViews_EndToEnd(t *testing.T) {
 			} `json:"data"`
 		}
 		_ = json.Unmarshal(body, &parsed)
-		if parsed.Data.Count != 7 {
-			t.Fatalf("expected 7 configured map views, got %d", parsed.Data.Count)
+		if parsed.Data.Count != 9 {
+			t.Fatalf("expected 9 configured map views, got %d", parsed.Data.Count)
 		}
 
 		// Verify satellite supports labels, roads, places
@@ -198,8 +199,15 @@ func TestBaseLayersAndMapViews_EndToEnd(t *testing.T) {
 		if listParsed.Data.DefaultBaseLayer == nil || !listParsed.Data.DefaultBaseLayer.IsDefault {
 			t.Fatalf("expected default World Map in list response")
 		}
-		if len(listParsed.Data.BaseLayers) != 1 || listParsed.Data.BaseLayers[0].ID != delhiBaseLayerID {
-			t.Fatalf("expected 1 custom base layer, got %d", len(listParsed.Data.BaseLayers))
+		var foundDelhi bool
+		for _, item := range listParsed.Data.BaseLayers {
+			if item.ID == delhiBaseLayerID {
+				foundDelhi = true
+				break
+			}
+		}
+		if !foundDelhi || len(listParsed.Data.BaseLayers) < 2 {
+			t.Fatalf("expected %s and built-in composite base layer in list, got %d", delhiBaseLayerID, len(listParsed.Data.BaseLayers))
 		}
 
 		// Preview endpoint
@@ -349,4 +357,139 @@ func TestBaseLayersAndMapViews_EndToEnd(t *testing.T) {
 			t.Fatalf("expected previous_unavailable warning when saved base layer was deleted, got %+v", wsParsed.Data.WorkspaceBaseLayer)
 		}
 	})
+}
+
+func TestMapplsUjjainCompositeBaseLayer(t *testing.T) {
+	t.Setenv("MAPPLS_CLIENT_ID", "test_private_client_id_do_not_leak")
+	t.Setenv("MAPPLS_CLIENT_SECRET", "test_private_client_secret_do_not_leak")
+	t.Setenv("VITE_UJJAIN_LAYER_URL", "https://mgis-apiv2.mappls.com/map/getMap")
+	t.Setenv("VITE_UJJAIN_LAYER_ID", "ujjain_cctv")
+
+	server, _, _, _ := setupPersonalMapTestServer(t)
+	client := &http.Client{Timeout: 15 * time.Second}
+
+	aliceToken, _ := registerAndLoginUser(t, server.URL, "alice-composite@example.com", "Alice Composite")
+
+	sessResp, sessBody := doGISRequest(t, client, "POST", server.URL+"/api/sessions", aliceToken, "", nil)
+	if sessResp.StatusCode != http.StatusOK && sessResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create session failed: %s", string(sessBody))
+	}
+	var sessData struct {
+		Data struct {
+			SessionID string `json:"session_id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(sessBody, &sessData)
+	sessionID := sessData.Data.SessionID
+
+	wsCreateResp, wsCreateBody := doGISRequest(t, client, "POST", server.URL+"/api/maps", aliceToken, sessionID, map[string]interface{}{
+		"name": "Composite Test Workspace",
+	})
+	if wsCreateResp.StatusCode != http.StatusOK && wsCreateResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create workspace failed: %s", string(wsCreateBody))
+	}
+	var wsCreateData struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wsCreateBody, &wsCreateData)
+	workspaceID := wsCreateData.Data.ID
+
+	// 1. List base layers includes Mappls + Ujjain CCTV
+	listResp, listBody := doGISRequest(t, client, "GET", server.URL+"/api/base-layers", aliceToken, sessionID, nil)
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("list base layers failed (%d): %s", listResp.StatusCode, string(listBody))
+	}
+	var listParsed struct {
+		Data struct {
+			BaseLayers []models.BaseLayer `json:"base_layers"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(listBody, &listParsed)
+
+	var found *models.BaseLayer
+	for i := range listParsed.Data.BaseLayers {
+		if listParsed.Data.BaseLayers[i].ID == models.BaseLayerIDMapplsUjjainCCTV {
+			found = &listParsed.Data.BaseLayers[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected %q in /api/base-layers, got %+v", models.BaseLayerIDMapplsUjjainCCTV, listParsed.Data.BaseLayers)
+	}
+	if found.Name != "Mappls + Ujjain CCTV" || found.SourceType != models.BaseLayerTypeComposite || found.Provider != "mappls" || found.SourceCRS != "EPSG:3857" {
+		t.Fatalf("unexpected composite base layer metadata: %+v", found)
+	}
+
+	// 2. SDK config endpoint never exposes private OAuth client credentials
+	cfgResp, cfgBody := doGISRequest(t, client, "GET", server.URL+"/api/base-layers/mappls/sdk-config", aliceToken, sessionID, nil)
+	if cfgResp.StatusCode != http.StatusOK {
+		t.Fatalf("sdk-config failed (%d): %s", cfgResp.StatusCode, string(cfgBody))
+	}
+	if strings.Contains(string(cfgBody), "test_private_client_id_do_not_leak") || strings.Contains(string(cfgBody), "test_private_client_secret_do_not_leak") {
+		t.Fatalf("sdk-config leaked private OAuth credentials: %s", string(cfgBody))
+	}
+
+	// 3. Validate endpoint returns structured composite validation result
+	valResp, valBody := doGISRequest(t, client, "POST", server.URL+"/api/base-layers/mappls_ujjain_cctv/validate", aliceToken, sessionID, nil)
+	if valResp.StatusCode != http.StatusOK {
+		t.Fatalf("validate composite base layer failed (%d): %s", valResp.StatusCode, string(valBody))
+	}
+	var valParsed struct {
+		Data struct {
+			Validation models.BaseLayerValidationResult `json:"validation"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(valBody, &valParsed)
+	if valParsed.Data.Validation.BaseLayerID != models.BaseLayerIDMapplsUjjainCCTV || valParsed.Data.Validation.RenderMode != "composite" {
+		t.Fatalf("unexpected validation result: %+v", valParsed.Data.Validation)
+	}
+
+	// 4. Persist and restore workspace selection for mappls_ujjain_cctv
+	putResp, putBody := doGISRequest(t, client, "PUT", server.URL+"/api/workspaces/"+workspaceID+"/base-layer", aliceToken, sessionID, map[string]interface{}{
+		"base_layer_type": "custom",
+		"base_layer_id":   models.BaseLayerIDMapplsUjjainCCTV,
+		"selected_view":   "mappls_ujjain_cctv",
+	})
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("select composite workspace base layer failed (%d): %s", putResp.StatusCode, string(putBody))
+	}
+
+	getResp, getBody := doGISRequest(t, client, "GET", server.URL+"/api/workspaces/"+workspaceID+"/base-layer", aliceToken, sessionID, nil)
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("get composite workspace base layer failed (%d): %s", getResp.StatusCode, string(getBody))
+	}
+	var wsParsed struct {
+		Data struct {
+			WorkspaceBaseLayer models.WorkspaceBaseLayer `json:"workspace_base_layer"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(getBody, &wsParsed)
+	if !wsParsed.Data.WorkspaceBaseLayer.HasSavedSelection || wsParsed.Data.WorkspaceBaseLayer.BaseLayerID != models.BaseLayerIDMapplsUjjainCCTV {
+		t.Fatalf("expected persisted composite base layer %q, got %+v", models.BaseLayerIDMapplsUjjainCCTV, wsParsed.Data.WorkspaceBaseLayer)
+	}
+
+	// 5. Switch to second independent custom base layer (USCL Kumbh Mela Basemap) and verify persistence
+	putUSCL, putUSCLBody := doGISRequest(t, client, "PUT", server.URL+"/api/workspaces/"+workspaceID+"/base-layer", aliceToken, sessionID, map[string]interface{}{
+		"base_layer_type": "custom",
+		"base_layer_id":   models.BaseLayerIDUSCLKumbhMela,
+		"selected_view":   "custom",
+	})
+	if putUSCL.StatusCode != http.StatusOK {
+		t.Fatalf("select uscl_kumbh_mela failed (%d): %s", putUSCL.StatusCode, string(putUSCLBody))
+	}
+	getUSCL, getUSCLBody := doGISRequest(t, client, "GET", server.URL+"/api/workspaces/"+workspaceID+"/base-layer", aliceToken, sessionID, nil)
+	if getUSCL.StatusCode != http.StatusOK {
+		t.Fatalf("get uscl_kumbh_mela failed (%d): %s", getUSCL.StatusCode, string(getUSCLBody))
+	}
+	var usclParsed struct {
+		Data struct {
+			WorkspaceBaseLayer models.WorkspaceBaseLayer `json:"workspace_base_layer"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(getUSCLBody, &usclParsed)
+	if !usclParsed.Data.WorkspaceBaseLayer.HasSavedSelection || usclParsed.Data.WorkspaceBaseLayer.BaseLayerID != models.BaseLayerIDUSCLKumbhMela {
+		t.Fatalf("expected persisted USCL base layer %q, got %+v", models.BaseLayerIDUSCLKumbhMela, usclParsed.Data.WorkspaceBaseLayer)
+	}
 }

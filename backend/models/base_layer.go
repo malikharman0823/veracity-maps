@@ -14,44 +14,59 @@ var (
 )
 
 const (
-	BaseLayerTypeWorldMap = "world_map"
-	BaseLayerTypeCustom   = "custom"
+	BaseLayerTypeWorldMap       = "world_map"
+	BaseLayerTypeCustom         = "custom"
+	BaseLayerTypeComposite      = "composite"
+	BaseLayerTypeWMTS           = "wmts"
+	BaseLayerIDMappls           = "mappls"
+	BaseLayerIDMapplsUjjainCCTV = "mappls_ujjain_cctv"
+	BaseLayerIDUSCLKumbhMela    = "uscl_kumbh_mela"
 
 	BaseLayerStatusReady       = "ready"
 	BaseLayerStatusNeedsGeoref = "needs_georeferencing"
 	BaseLayerStatusUnavailable = "unavailable"
 	BaseLayerStatusError       = "error"
 
-	MapViewWorld     = "world"
-	MapViewSatellite = "satellite"
-	MapViewStreets   = "streets"
-	MapViewTerrain   = "terrain"
-	MapViewLight     = "light"
-	MapViewDark      = "dark"
-	MapViewCustom    = "custom"
+	MapViewWorld            = "world"
+	MapViewSatellite        = "satellite"
+	MapViewStreets          = "streets"
+	MapViewTerrain          = "terrain"
+	MapViewLight            = "light"
+	MapViewDark             = "dark"
+	MapViewCustom           = "custom"
+	MapViewMappls           = "mappls"
+	MapViewMapplsUjjainCCTV = "mappls_ujjain_cctv"
+	MapViewUSCLKumbhMela    = "uscl_kumbh_mela"
 )
 
 // BaseLayer represents a registered custom base layer or the system Default World Map.
 type BaseLayer struct {
-	ID              string                 `json:"id"`
-	UserID          string                 `json:"user_id"`
-	Name            string                 `json:"name"`
-	Description     string                 `json:"description"`
-	DatasetID       string                 `json:"dataset_id,omitempty"`
-	DatasetName     string                 `json:"dataset_name,omitempty"`
-	SourceType      string                 `json:"source_type"`
-	SourceCRS       string                 `json:"source_crs"`
-	ExtentMinX      *float64               `json:"extent_min_x,omitempty"`
-	ExtentMinY      *float64               `json:"extent_min_y,omitempty"`
-	ExtentMaxX      *float64               `json:"extent_max_x,omitempty"`
-	ExtentMaxY      *float64               `json:"extent_max_y,omitempty"`
-	Extent          []float64              `json:"extent,omitempty"`
-	PreviewPath     string                 `json:"preview_path,omitempty"`
-	RenderingSource map[string]interface{} `json:"rendering_source,omitempty"`
-	Status          string                 `json:"status"`
-	IsDefault       bool                   `json:"is_default"`
-	CreatedAt       time.Time              `json:"created_at"`
-	UpdatedAt       time.Time              `json:"updated_at"`
+	ID              string                   `json:"id"`
+	UserID          string                   `json:"user_id"`
+	Name            string                   `json:"name"`
+	Description     string                   `json:"description"`
+	DatasetID       string                   `json:"dataset_id,omitempty"`
+	DatasetName     string                   `json:"dataset_name,omitempty"`
+	Provider        string                   `json:"provider,omitempty"`
+	SourceType      string                   `json:"source_type"`
+	SourceCRS       string                   `json:"source_crs"`
+	TileURL         string                   `json:"tile_url,omitempty"`
+	TileFormat      string                   `json:"tile_format,omitempty"`
+	TileSize        int                      `json:"tile_size,omitempty"`
+	TileScheme      string                   `json:"tile_scheme,omitempty"`
+	ExtentMinX      *float64                 `json:"extent_min_x,omitempty"`
+	ExtentMinY      *float64                 `json:"extent_min_y,omitempty"`
+	ExtentMaxX      *float64                 `json:"extent_max_x,omitempty"`
+	ExtentMaxY      *float64                 `json:"extent_max_y,omitempty"`
+	Extent          []float64                `json:"extent,omitempty"`
+	Layers          []map[string]interface{} `json:"layers,omitempty"`
+	PreviewPath     string                   `json:"preview_path,omitempty"`
+	RenderingSource map[string]interface{}   `json:"rendering_source,omitempty"`
+	ValidationError string                   `json:"validation_error,omitempty"`
+	Status          string                   `json:"status"`
+	IsDefault       bool                     `json:"is_default"`
+	CreatedAt       time.Time                `json:"created_at"`
+	UpdatedAt       time.Time                `json:"updated_at"`
 }
 
 // WorkspaceBaseLayer stores the selected base layer for a workspace/map.

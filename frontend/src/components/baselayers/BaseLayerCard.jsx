@@ -21,7 +21,9 @@ export default function BaseLayerCard({
 }) {
   if (!layer) return null
   const isDefault = Boolean(layer.is_default || layer.id === "world_map")
-  const previewSrc = !isDefault && layer.preview_path ? baseLayerPreviewUrl(layer.preview_path) : null
+  const isComposite = layer.source_type === "composite" || layer.id === "mappls_ujjain_cctv"
+  const isWMTS = layer.source_type === "wmts" || layer.id === "uscl_kumbh_mela"
+  const previewSrc = !isDefault && !isComposite && !isWMTS && layer.preview_path ? baseLayerPreviewUrl(layer.preview_path) : null
   const isReady = layer.status === "ready" || isDefault
 
   return (
@@ -50,6 +52,26 @@ export default function BaseLayerCard({
               Global OpenStreetMap
             </span>
           </div>
+        ) : isComposite ? (
+          <div className="relative w-full h-full bg-gradient-to-br from-[#142038] via-[#1b314b] to-[#134e4a] flex flex-col items-center justify-center text-white/90 px-3 text-center">
+            <MapIcon className="w-8 h-8 text-[#3ecf8e] mb-1 drop-shadow" />
+            <span className="text-[10px] font-semibold tracking-wider uppercase text-emerald-200/95">
+              Mappls India + Ujjain CCTV
+            </span>
+            <span className="text-[9px] text-white/70 mt-0.5">
+              Ujjain, Madhya Pradesh, India
+            </span>
+          </div>
+        ) : isWMTS ? (
+          <div className="relative w-full h-full bg-gradient-to-br from-[#1b1a36] via-[#282b4f] to-[#1a3c4a] flex flex-col items-center justify-center text-white/90 px-3 text-center">
+            <MapIcon className="w-8 h-8 text-sky-400 mb-1 drop-shadow" />
+            <span className="text-[10px] font-semibold tracking-wider uppercase text-sky-200/95">
+              {layer.name}
+            </span>
+            <span className="text-[9px] text-white/70 mt-0.5">
+              {layer.provider || "SGI GIS"} &bull; {(layer.tile_format || "PNG").toUpperCase()}
+            </span>
+          </div>
         ) : previewSrc ? (
           <img
             src={previewSrc}
@@ -65,7 +87,12 @@ export default function BaseLayerCard({
         )}
 
         {/* Top badges */}
-        <div className="absolute top-2 left-2 flex items-center gap-1">
+        <div className="absolute top-2 left-2 flex items-center gap-1 flex-wrap">
+          {layer.provider && (
+            <span className="px-1.5 py-0.5 rounded bg-[#3ecf8e]/90 text-[10px] font-bold uppercase text-[#171717]">
+              {layer.provider}
+            </span>
+          )}
           <span className="px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-semibold text-white backdrop-blur-xs">
             {layer.source_crs || "CRS N/A"}
           </span>

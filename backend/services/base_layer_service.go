@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/malikharman0823/veracity-maps/config"
@@ -201,6 +203,28 @@ func (s *BaseLayerService) ListMapViews() []models.MapViewDefinition {
 			Available:      strings.TrimSpace(darkURL) != "",
 			Capabilities:   models.MapViewCapabilities{SupportsLabels: true, SupportsRoads: false, SupportsPlaces: true, SupportsOpacity: true},
 			PreviewPalette: []string{"#14171c", "#1f242d", "#2c3442", "#4b5563"},
+		},
+		{
+			Type:           models.MapViewMappls,
+			Name:           "Mappls",
+			Description:    "Official Mappls Web Maps SDK v3.0 vector basemap.",
+			Attribution:    "© Mappls (MapmyIndia)",
+			MinZoom:        0,
+			MaxZoom:        22,
+			Available:      true,
+			Capabilities:   models.MapViewCapabilities{SupportsLabels: false, SupportsRoads: false, SupportsPlaces: false, SupportsOpacity: true},
+			PreviewPalette: []string{"#eef2f7", "#d9e6f2", "#f4b942", "#2b5c8f"},
+		},
+		{
+			Type:           models.MapViewMapplsUjjainCCTV,
+			Name:           "Mappls + Ujjain CCTV",
+			Description:    "Composite basemap combining Mappls vector background with Ujjain CCTV WMS overlay.",
+			Attribution:    "© Mappls (MapmyIndia) | Ujjain CCTV WMS",
+			MinZoom:        0,
+			MaxZoom:        22,
+			Available:      true,
+			Capabilities:   models.MapViewCapabilities{SupportsLabels: false, SupportsRoads: false, SupportsPlaces: false, SupportsOpacity: true},
+			PreviewPalette: []string{"#eef2f7", "#2b5c8f", "#3ecf8e", "#f59e0b"},
 		},
 		{
 			Type:           models.MapViewCustom,
@@ -642,8 +666,16 @@ func (s *BaseLayerService) ListBaseLayers(ctx context.Context, userID string) ([
 	if err != nil {
 		return nil, nil, err
 	}
+	hasComposite := false
+	hasUSCL := false
 	// Refresh dataset name / live status without failing the list
 	for _, bl := range items {
+		if bl.ID == models.BaseLayerIDMapplsUjjainCCTV {
+			hasComposite = true
+		}
+		if bl.ID == models.BaseLayerIDUSCLKumbhMela {
+			hasUSCL = true
+		}
 		if bl.DatasetID != "" {
 			if ds := s.findDataset(bl.DatasetID); ds != nil {
 				if bl.DatasetName == "" {
@@ -652,13 +684,217 @@ func (s *BaseLayerService) ListBaseLayers(ctx context.Context, userID string) ([
 			}
 		}
 	}
+	var builtIns []*models.BaseLayer
+	if !hasComposite {
+		builtIns = append(builtIns, s.buildMapplsUjjainCompositeBaseLayer())
+	}
+	if !hasUSCL {
+		builtIns = append(builtIns, s.buildUSCLKumbhMelaBaseLayer())
+	}
+	if len(builtIns) > 0 {
+		items = append(builtIns, items...)
+	}
 	return items, s.DefaultWorldMap(), nil
 }
 
-// GetBaseLayer returns details for a base layer (or the system default world_map).
+func (s *BaseLayerService) buildMapplsUjjainCompositeBaseLayer() *models.BaseLayer {
+	lat, lng, zoom := ujjainDefaultCenterAndZoom()
+	// Extent around Ujjain centered on configured default lat/lng
+	extent := []float64{lng - 0.0685, lat - 0.0565, lng + 0.0615, lat + 0.0535}
+	minX, minY, maxX, maxY := extent[0], extent[1], extent[2], extent[3]
+	wmsEndpoint := ujjainWMSBaseEndpoint()
+	wmsLayerID := ujjainWMSLayerID()
+	wmsLayerName := ujjainWMSLayerName()
+
+	status := "unvalidated"
+	validationErr := ""
+	if wmsEndpoint == "" {
+		status = models.BaseLayerStatusError
+		validationErr = "VITE_UJJAIN_LAYER_URL is not configured"
+	} else {
+		defaultMapplsAuth.mu.Lock()
+		hasValidated := defaultMapplsAuth.hasValidated
+		mapplsReady := defaultMapplsAuth.lastMapplsReady
+		wmsReady := defaultMapplsAuth.lastWMSReady
+		cachedErr := defaultMapplsAuth.lastValidationErr
+		defaultMapplsAuth.mu.Unlock()
+		if hasValidated {
+			if mapplsReady && wmsReady {
+				status = models.BaseLayerStatusReady
+			} else {
+				status = models.BaseLayerStatusError
+				validationErr = cachedErr
+			}
+		}
+	}
+
+	return &models.BaseLayer{
+		ID:          models.BaseLayerIDMapplsUjjainCCTV,
+		Name:        "Mappls + Ujjain CCTV",
+		Description: "Mappls India vector basemap with Ujjain CCTV GIS overlay",
+		Provider:    "mappls",
+		SourceType:  models.BaseLayerTypeComposite,
+		SourceCRS:   "EPSG:3857",
+		ExtentMinX:  &minX,
+		ExtentMinY:  &minY,
+		ExtentMaxX:  &maxX,
+		ExtentMaxY:  &maxY,
+		Extent:      extent,
+		Layers: []map[string]interface{}{
+			{
+				"id":          "mappls_basemap",
+				"name":        "Mappls India Basemap",
+				"source_type": "vector",
+				"provider":    "mappls",
+			},
+			{
+				"id":          "ujjain_cctv_wms",
+				"name":        wmsLayerName,
+				"layer_id":    wmsLayerID,
+				"source_type": "wms",
+				"crs":         "EPSG:3857",
+			},
+		},
+		RenderingSource: map[string]interface{}{
+			"mode":         "composite",
+			"provider":     "mappls",
+			"wms_tile_url": "/api/base-layers/mappls_ujjain_cctv/wms-tile?bbox={bbox-epsg-3857}&width=256&height=256&srs=EPSG:3857",
+			"default_center": map[string]float64{
+				"lat": lat,
+				"lng": lng,
+			},
+			"default_zoom": zoom,
+		},
+		Status:          status,
+		ValidationError: validationErr,
+		IsDefault:       false,
+	}
+}
+
+const usclKumbhMelaTileURL = "https://demomaps.sgligis.com:8443/igistile/uscl_kumbh_mela_basemap_ws/wmts/Basemap/tiles_webmercator/{z}/{x}/{y}.png"
+
+var usclKumbhMelaProbe = struct {
+	mu            sync.Mutex
+	hasValidated  bool
+	isReady       bool
+	validationErr string
+}{}
+
+func probeUSCLKumbhMelaWMTS(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeURL := strings.NewReplacer("{z}", "12", "{x}", "2910", "{y}", "1782").Replace(usclKumbhMelaTileURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("SGI GIS WMTS endpoint unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("SGI GIS WMTS returned HTTP %d", resp.StatusCode)
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if ct != "" && !strings.HasPrefix(ct, "image/") {
+		return fmt.Errorf("SGI GIS WMTS returned unexpected content-type %q", ct)
+	}
+	return nil
+}
+
+func (s *BaseLayerService) buildUSCLKumbhMelaBaseLayer() *models.BaseLayer {
+	// Verified from WMTSCapabilities.xml <Layer><ows:Identifier>Basemap</ows:Identifier><ows:WGS84BoundingBox>
+	extent := []float64{73.9971, 20.907, 82.983, 26.9091}
+	minX, minY, maxX, maxY := extent[0], extent[1], extent[2], extent[3]
+
+	status := "unvalidated"
+	validationErr := ""
+	usclKumbhMelaProbe.mu.Lock()
+	hasVal := usclKumbhMelaProbe.hasValidated
+	isReady := usclKumbhMelaProbe.isReady
+	cachedErr := usclKumbhMelaProbe.validationErr
+	usclKumbhMelaProbe.mu.Unlock()
+	if hasVal {
+		if isReady {
+			status = models.BaseLayerStatusReady
+		} else {
+			status = models.BaseLayerStatusError
+			validationErr = cachedErr
+		}
+	}
+
+	return &models.BaseLayer{
+		ID:          models.BaseLayerIDUSCLKumbhMela,
+		Name:        "USCL Kumbh Mela Basemap",
+		Description: "SGI GIS WMTS Basemap (tiles_webmercator, 256×256 PNG)",
+		Provider:    "SGI GIS",
+		SourceType:  models.BaseLayerTypeWMTS,
+		SourceCRS:   "EPSG:3857",
+		TileURL:     usclKumbhMelaTileURL,
+		TileFormat:  "png",
+		TileSize:    256,
+		TileScheme:  "xyz",
+		ExtentMinX:  &minX,
+		ExtentMinY:  &minY,
+		ExtentMaxX:  &maxX,
+		ExtentMaxY:  &maxY,
+		Extent:      extent,
+		Layers: []map[string]interface{}{
+			{
+				"id":              "Basemap",
+				"name":            "USCL Kumbh Mela Basemap",
+				"tile_matrix_set": "tiles_webmercator",
+				"source_type":     "wmts",
+				"crs":             "EPSG:3857",
+			},
+		},
+		RenderingSource: map[string]interface{}{
+			"mode":        "wmts",
+			"provider":    "SGI GIS",
+			"tile_url":    usclKumbhMelaTileURL,
+			"tile_format": "png",
+			"tile_size":   256,
+			"tile_scheme": "xyz",
+			"min_zoom":    0,
+			"max_zoom":    21,
+			"default_center": map[string]float64{
+				"lat": 23.1765,
+				"lng": 75.7885,
+			},
+			"default_zoom": 12,
+		},
+		Status:          status,
+		ValidationError: validationErr,
+		IsDefault:       false,
+	}
+}
+
+// GetBaseLayer returns details for a base layer (or built-in providers).
 func (s *BaseLayerService) GetBaseLayer(ctx context.Context, userID, id string) (*models.BaseLayer, error) {
 	if id == models.BaseLayerTypeWorldMap || id == "default" {
 		return s.DefaultWorldMap(), nil
+	}
+	if id == models.BaseLayerIDMappls {
+		return &models.BaseLayer{
+			ID:          models.BaseLayerIDMappls,
+			Name:        "Mappls",
+			Description: "Official Mappls Web Maps SDK v3.0 vector basemap.",
+			Provider:    "mappls",
+			SourceType:  models.MapViewMappls,
+			SourceCRS:   "EPSG:3857",
+			Extent:      []float64{68.0, 6.5, 97.5, 37.1},
+			Status:      models.BaseLayerStatusReady,
+			IsDefault:   false,
+		}, nil
+	}
+	if id == models.BaseLayerIDMapplsUjjainCCTV {
+		return s.buildMapplsUjjainCompositeBaseLayer(), nil
+	}
+	if id == models.BaseLayerIDUSCLKumbhMela {
+		return s.buildUSCLKumbhMelaBaseLayer(), nil
 	}
 	bl, err := s.repo.GetBaseLayer(ctx, id)
 	if err != nil {
@@ -739,6 +975,59 @@ func (s *BaseLayerService) ValidateBaseLayer(ctx context.Context, userID, id str
 			Extent:          wm.Extent,
 			RenderMode:      "tiles",
 			Status:          models.BaseLayerStatusReady,
+		}, nil
+	}
+	if id == models.BaseLayerIDMapplsUjjainCCTV {
+		bl := s.buildMapplsUjjainCompositeBaseLayer()
+		cfg := s.GetMapplsSDKConfig(ctx)
+		var issues []string
+		if !cfg.MapplsReady && cfg.MapplsError != "" {
+			issues = append(issues, cfg.MapplsError)
+		}
+		if !cfg.WMSReady && cfg.WMSError != "" {
+			issues = append(issues, cfg.WMSError)
+		}
+		status := models.BaseLayerStatusReady
+		if len(issues) > 0 {
+			status = models.BaseLayerStatusError
+		}
+		return &models.BaseLayerValidationResult{
+			BaseLayerID:     bl.ID,
+			IsValid:         cfg.MapplsReady && cfg.WMSReady,
+			IsGeoreferenced: true,
+			SourceCRS:       bl.SourceCRS,
+			Extent:          bl.Extent,
+			RenderMode:      "composite",
+			Status:          status,
+			Issues:          issues,
+		}, nil
+	}
+	if id == models.BaseLayerIDUSCLKumbhMela {
+		probeErr := probeUSCLKumbhMelaWMTS(ctx)
+		usclKumbhMelaProbe.mu.Lock()
+		usclKumbhMelaProbe.hasValidated = true
+		usclKumbhMelaProbe.isReady = probeErr == nil
+		if probeErr != nil {
+			usclKumbhMelaProbe.validationErr = probeErr.Error()
+		} else {
+			usclKumbhMelaProbe.validationErr = ""
+		}
+		usclKumbhMelaProbe.mu.Unlock()
+
+		bl := s.buildUSCLKumbhMelaBaseLayer()
+		var issues []string
+		if probeErr != nil {
+			issues = append(issues, probeErr.Error())
+		}
+		return &models.BaseLayerValidationResult{
+			BaseLayerID:     bl.ID,
+			IsValid:         probeErr == nil,
+			IsGeoreferenced: true,
+			SourceCRS:       bl.SourceCRS,
+			Extent:          bl.Extent,
+			RenderMode:      "wmts",
+			Status:          bl.Status,
+			Issues:          issues,
 		}, nil
 	}
 	bl, err := s.GetBaseLayer(ctx, userID, id)
@@ -905,12 +1194,19 @@ func (s *BaseLayerService) SelectWorkspaceBaseLayer(ctx context.Context, userID,
 		if err != nil {
 			return nil, err
 		}
-		if bl.Status != models.BaseLayerStatusReady {
+		if bl.Status != models.BaseLayerStatusReady && bl.ID != models.BaseLayerIDMapplsUjjainCCTV && bl.ID != models.BaseLayerIDUSCLKumbhMela {
 			return nil, fmt.Errorf("%w: custom base layer is not ready (%s)", models.ErrBaseLayerNotGeoref, bl.Status)
 		}
 		resolvedLayer = bl
 		baseLayerID = bl.ID
-		defaultView = models.MapViewCustom
+		switch bl.ID {
+		case models.BaseLayerIDMappls:
+			defaultView = models.MapViewMappls
+		case models.BaseLayerIDMapplsUjjainCCTV:
+			defaultView = models.MapViewMapplsUjjainCCTV
+		default:
+			defaultView = models.MapViewCustom
+		}
 	} else {
 		resolvedLayer = s.DefaultWorldMap()
 	}

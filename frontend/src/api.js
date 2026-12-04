@@ -1613,6 +1613,11 @@ export async function validateBaseLayer(id) {
   return response.data.data
 }
 
+export async function getMapplsSDKConfig() {
+  const response = await client.get("/api/base-layers/mappls/sdk-config")
+  return response.data.data
+}
+
 export async function getWorkspaceBaseLayer(workspaceId) {
   const response = await client.get(`/api/workspaces/${encodeURIComponent(workspaceId)}/base-layer`)
   return response.data.data
@@ -1802,6 +1807,56 @@ export async function exportCustomLocalTilesZip(payload = {}, { signal } = {}) {
   return {
     blob: response.data,
     filename: match ? match[1] : "Custom_Local_Tiles.zip",
+  }
+}
+
+export async function exportCustomBaseLayerZip(payload = {}, { signal } = {}) {
+  const response = await client.post(
+    "/api/export/base-layer",
+    { ...payload, format: "custom_local_tiles" },
+    {
+      responseType: "blob",
+      timeout: 0,
+      signal,
+    },
+  )
+  const disposition = response.headers?.["content-disposition"] || ""
+  const match = /filename="?([^"]+)"?/i.exec(disposition)
+  return {
+    blob: response.data,
+    filename: match ? match[1] : "Custom_Base_Layer.zip",
+  }
+}
+
+export async function getCustomBaseLayerExportProgress(exportId) {
+  const response = await client.get("/api/export/base-layer/progress", {
+    params: { export_id: exportId },
+  })
+  return response.data.data
+}
+
+export function getArcGISBaseLayerTileUrlTemplate(serviceName) {
+  const safeName = encodeURIComponent(String(serviceName || "").trim())
+  return `${API_URL}/arcgis/rest/services/${safeName}/MapServer/tile/{0}/{2}/{1}`
+}
+
+export async function testArcGISBaseLayerService(serviceName, { z = 12, y = 1782, x = 2910 } = {}) {
+  const cleanName = String(serviceName || "").trim()
+  const metaResp = await client.get(`/arcgis/rest/services/${encodeURIComponent(cleanName)}/MapServer`)
+  const tileResp = await client.get(
+    `/arcgis/rest/services/${encodeURIComponent(cleanName)}/MapServer/tile/${encodeURIComponent(z)}/${encodeURIComponent(y)}/${encodeURIComponent(x)}`,
+    { responseType: "blob", timeout: 20_000 }
+  )
+  const contentType = String(tileResp.headers?.["content-type"] || "")
+  const cacheStatus = String(tileResp.headers?.["x-tile-cache"] || "")
+  if (!contentType.toLowerCase().startsWith("image/png")) {
+    throw new Error(`Expected image/png from tile service, got ${contentType || "unknown"}`)
+  }
+  return {
+    metadata: metaResp.data,
+    tileBytes: tileResp.data?.size || 0,
+    cacheStatus,
+    testedCoords: { z, y, x },
   }
 }
 

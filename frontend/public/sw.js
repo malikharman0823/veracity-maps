@@ -28,6 +28,11 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return
   const url = new URL(request.url)
 
+  // Never intercept backend API, ArcGIS REST, or tile endpoints
+  if (url.pathname.startsWith("/arcgis/") || url.pathname.startsWith("/api/") || url.pathname.startsWith("/tiles/")) {
+    return
+  }
+
   // Serve cached offline shared map resources first when offline
   if (url.pathname.startsWith("/shared/") || url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/")) {
     event.respondWith(

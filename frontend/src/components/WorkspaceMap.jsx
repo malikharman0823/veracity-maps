@@ -40,6 +40,7 @@ import BackgroundRemovalDialog from "./BackgroundRemovalDialog"
 import ToolHoverPreview from "./gis/ToolHoverPreview"
 import DraggableFloatingBar from "./gis/DraggableFloatingBar"
 import MapViewSelector from "./baselayers/MapViewSelector"
+import MapplsCompositeLayer from "./baselayers/MapplsCompositeLayer"
 import {
   syncMapBaseAndView,
   isBackgroundLayerId,
@@ -324,6 +325,13 @@ export default function WorkspaceMap({
   onOpenUploadBaseLayer,
   qgisMode = false,
   showMarkerTools = true,
+  mapplsWmsVisible = true,
+  mapplsWmsOpacity = 1.0,
+  mapplsWmsReloadTick = 0,
+  mapplsSdkKey = "",
+  mapplsWmsToken = "",
+  onMapplsStatusChange,
+  notify,
 }) {
   const containerRef = useRef(null)
   const mapRef = useRef(null)
@@ -751,18 +759,25 @@ export default function WorkspaceMap({
     }
   }, [ready, manifest, mapViewPrefs])
 
+  const activeProvider =
+    customBaseLayer?.id === "mappls_ujjain_cctv" || mapViewPrefs?.view_type === "mappls_ujjain_cctv"
+      ? "mappls_ujjain_cctv"
+      : customBaseLayer?.id === "mappls" || mapViewPrefs?.view_type === "mappls"
+        ? "mappls"
+        : mapViewPrefs?.view_type || (customBaseLayer && !customBaseLayer.is_default ? "custom" : "world")
+  const isMapplsProvider = activeProvider === "mappls" || activeProvider === "mappls_ujjain_cctv"
+
   // Synchronize Custom Base Layer & Multiple Map Views beneath all workspace layers
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map || !map.getStyle()) return
-    const viewType = mapViewPrefs?.view_type || (customBaseLayer && !customBaseLayer.is_default ? "custom" : "world")
     const effectiveVisible =
       typeof mapViewPrefs?.base_layer_visible === "boolean"
         ? mapViewPrefs.base_layer_visible
         : (manifest?.base_layer?.visible !== false)
     syncMapBaseAndView(map, {
       mapViews,
-      viewType,
+      viewType: activeProvider,
       customBaseLayer,
       opacity: typeof mapViewPrefs?.base_layer_opacity === "number" ? mapViewPrefs.base_layer_opacity : 1.0,
       visible: effectiveVisible,
@@ -771,7 +786,43 @@ export default function WorkspaceMap({
       showPlaces: mapViewPrefs?.show_places !== false,
       basemapLayerId: BASEMAP_LAYER,
     })
-  }, [ready, mapViews, mapViewPrefs, customBaseLayer, manifest?.base_layer?.visible])
+
+    if (customBaseLayer?.source_type !== "wms") return undefined
+    let warned = false
+    const onWmsError = (e) => {
+      if (warned || e?.sourceId !== CUSTOM_BASE_SOURCE_ID) return
+      warned = true
+      const status = e?.error?.status
+      if (status === 401 || status === 403) {
+        notify?.("Mappls WMS authentication failed (HTTP 401/403). Token may be invalid or expired.")
+      } else if (status === 404) {
+        notify?.("Mappls WMS endpoint or layer not found (HTTP 404).")
+      } else {
+        notify?.("Mappls WMS tile load failed. Check WMS availability or CORS restrictions.")
+      }
+    }
+    map.on("error", onWmsError)
+    return () => {
+      map.off("error", onWmsError)
+    }
+  }, [ready, mapViews, mapViewPrefs, customBaseLayer, manifest?.base_layer?.visible, notify, activeProvider])
+
+  // Center initial camera on Ujjain once when Mappls / Mappls + Ujjain CCTV is activated with no prior fit
+  const mapplsCenteredRef = useRef(false)
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map || !isMapplsProvider) {
+      if (!isMapplsProvider) mapplsCenteredRef.current = false
+      return
+    }
+    if (!fittedRef.current && !mapplsCenteredRef.current) {
+      mapplsCenteredRef.current = true
+      fittedRef.current = true
+      try {
+        map.jumpTo({ center: [75.7885, 23.1765], zoom: 12 })
+      } catch {}
+    }
+  }, [ready, isMapplsProvider])
 
   // Fit map to selected Custom Base Layer extent on initial load or explicit switch
   const lastFittedBaseLayerKeyRef = useRef("")
@@ -783,6 +834,16 @@ export default function WorkspaceMap({
     const fitKey = `${customBaseLayer.id}:${baseLayerFitTrigger}`
     if (lastFittedBaseLayerKeyRef.current === fitKey) return
     if (baseLayerFitTrigger > 0 || !fittedRef.current) {
+      const defCenter = customBaseLayer.rendering_source?.default_center
+      const defZoom = customBaseLayer.rendering_source?.default_zoom
+      if (customBaseLayer.source_type === "wmts" && defCenter && Number.isFinite(Number(defCenter.lng)) && Number.isFinite(Number(defCenter.lat))) {
+        fittedRef.current = true
+        lastFittedBaseLayerKeyRef.current = fitKey
+        try {
+          map.jumpTo({ center: [Number(defCenter.lng), Number(defCenter.lat)], zoom: Number(defZoom) || 12 })
+        } catch {}
+        return
+      }
       if (safeFitBounds(map, ext, { padding: 48, duration: baseLayerFitTrigger > 0 ? 600 : 0 })) {
         fittedRef.current = true
         lastFittedBaseLayerKeyRef.current = fitKey
@@ -1536,8 +1597,25 @@ export default function WorkspaceMap({
   }
 
   return (
-    <div className="workspace-map-canvas w-full h-full overflow-hidden">
-      <div ref={containerRef} className="workspace-map w-full h-full" />
+    <div className="workspace-map-canvas relative w-full h-full overflow-hidden">
+      {isMapplsProvider && (
+        <MapplsCompositeLayer
+          maplibreMap={ready ? mapRef.current : null}
+          provider={activeProvider}
+          visible={
+            typeof mapViewPrefs?.base_layer_visible === "boolean"
+              ? mapViewPrefs.base_layer_visible
+              : manifest?.base_layer?.visible !== false
+          }
+          wmsVisible={mapplsWmsVisible}
+          wmsOpacity={mapplsWmsOpacity}
+          reloadTick={mapplsWmsReloadTick}
+          sdkKey={mapplsSdkKey}
+          wmsToken={mapplsWmsToken}
+          onStatusChange={onMapplsStatusChange}
+        />
+      )}
+      <div ref={containerRef} className="workspace-map relative z-[1] w-full h-full" />
       {!qgisMode && <MapCoordinates coordinate={coordinate} />}
 
       {/* Compact Multiple Map Views & Base Layer Controls (Draggable, Lockable, Collapsible) */}

@@ -1,4 +1,5 @@
 import { API_URL, BASEMAP_ATTRIBUTION, BASEMAP_TILE_URL, datasetTileUrl, getActiveSessionId } from "../api"
+import { loadMapplsWMSBaseLayer } from "./mapplsWms"
 import {
   BASEMAP_SOURCE_ID,
   BASEMAP_LAYER_ID,
@@ -105,7 +106,11 @@ export function syncMapBaseAndView(
     DEFAULT_MAP_VIEWS[0]
 
   const beforeId = findFirstWorkspaceLayerId(map)
-  const isCustomMode = viewType === "custom" && customBaseLayer && !customBaseLayer.is_default
+  const isExternalMappls = viewType === "mappls" || viewType === "mappls_ujjain_cctv"
+  const isCustomMode = !isExternalMappls && viewType === "custom" && customBaseLayer && !customBaseLayer.is_default
+  const isCustomWms = isCustomMode && customBaseLayer?.source_type === "wms"
+  const isCustomWmts = isCustomMode && customBaseLayer?.source_type === "wmts"
+  const hideMaplibreBase = isExternalMappls || isCustomWms
 
   // 1. Update primary raster tile basemap source (when not purely hidden)
   const tileUrl = isCustomMode
@@ -132,25 +137,29 @@ export function syncMapBaseAndView(
           id: basemapLayerId,
           type: "raster",
           source: BASEMAP_SOURCE_ID,
-          paint: { "raster-opacity": isCustomMode ? Math.min(0.35, safeOpacity) : safeOpacity },
+          paint: { "raster-opacity": hideMaplibreBase ? 0 : isCustomMode && !isCustomWmts ? Math.min(0.35, safeOpacity) : safeOpacity },
         },
         beforeId
       )
     } catch {}
   } else if (map.getLayer(basemapLayerId)) {
     try {
-      map.setPaintProperty(basemapLayerId, "raster-opacity", isCustomMode ? Math.min(0.35, safeOpacity) : safeOpacity)
+      map.setPaintProperty(
+        basemapLayerId,
+        "raster-opacity",
+        hideMaplibreBase ? 0 : isCustomMode && !isCustomWmts ? Math.min(0.35, safeOpacity) : safeOpacity
+      )
     } catch {}
   }
 
   if (map.getLayer(basemapLayerId)) {
     try {
-      map.setLayoutProperty(basemapLayerId, "visibility", visible ? "visible" : "none")
+      map.setLayoutProperty(basemapLayerId, "visibility", visible && !hideMaplibreBase ? "visible" : "none")
     } catch {}
   }
 
   // 2. Provider-dependent Roads overlay (e.g. Esri World Transportation on Satellite)
-  const roadsUrl = !isCustomMode && activeViewDef.capabilities?.supports_roads ? activeViewDef.roads_tile_url : ""
+  const roadsUrl = !isCustomMode && !isExternalMappls && activeViewDef.capabilities?.supports_roads ? activeViewDef.roads_tile_url : ""
   if (roadsUrl && visible && showRoads) {
     const existingRoads = map.getSource(BASEMAP_ROADS_SOURCE_ID)
     if (!existingRoads || existingRoads._currentTileUrl !== roadsUrl) {
@@ -188,7 +197,7 @@ export function syncMapBaseAndView(
 
   // 3. Provider-dependent Labels / Place Names overlay
   const labelsSupported = activeViewDef.capabilities?.supports_labels || activeViewDef.capabilities?.supports_places
-  const labelsUrl = !isCustomMode && labelsSupported ? (activeViewDef.labels_tile_url || activeViewDef.places_tile_url) : ""
+  const labelsUrl = !isCustomMode && !isExternalMappls && labelsSupported ? (activeViewDef.labels_tile_url || activeViewDef.places_tile_url) : ""
   const wantLabels = Boolean(labelsUrl && visible && (showLabels || showPlaces))
   if (wantLabels) {
     const existingLabels = map.getSource(BASEMAP_LABELS_SOURCE_ID)
@@ -231,7 +240,62 @@ export function syncMapBaseAndView(
     const mode = rs.mode || "image"
     const customBeforeId = findFirstWorkspaceLayerId(map)
 
-    if (mode === "tiles" && rs.tile_url_template) {
+    if (mode === "wms" && customBaseLayer.wms_config) {
+      loadMapplsWMSBaseLayer(
+        map,
+        {
+          ...customBaseLayer.wms_config,
+          wms_layer_id: rs.wms_layer_id || customBaseLayer.id,
+          extent: customBaseLayer.extent || null,
+        },
+        { opacity: safeOpacity, visible }
+      )
+    } else if (mode === "wmts" || customBaseLayer.source_type === "wmts") {
+      const wmtsUrl = customBaseLayer.tile_url || rs.tile_url || ""
+      if (wmtsUrl) {
+        const existingCustom = map.getSource(CUSTOM_BASE_SOURCE_ID)
+        if (!existingCustom || existingCustom._currentKey !== `wmts:${wmtsUrl}`) {
+          safeRemoveLayerAndSource(
+            map,
+            [CUSTOM_BASE_RASTER_LAYER_ID, CUSTOM_BASE_VECTOR_FILL_ID, CUSTOM_BASE_VECTOR_LINE_ID],
+            CUSTOM_BASE_SOURCE_ID
+          )
+          try {
+            const opts = {
+              type: "raster",
+              tiles: [wmtsUrl],
+              tileSize: customBaseLayer.tile_size || rs.tile_size || 256,
+              minzoom: 10,
+              maxzoom: rs.max_zoom ?? 21,
+            }
+            if (Array.isArray(customBaseLayer.extent) && customBaseLayer.extent.length === 4) {
+              opts.bounds = customBaseLayer.extent.map(Number)
+            }
+            map.addSource(CUSTOM_BASE_SOURCE_ID, opts)
+            const added = map.getSource(CUSTOM_BASE_SOURCE_ID)
+            if (added) added._currentKey = `wmts:${wmtsUrl}`
+            map.addLayer(
+              {
+                id: CUSTOM_BASE_RASTER_LAYER_ID,
+                type: "raster",
+                source: CUSTOM_BASE_SOURCE_ID,
+                paint: { "raster-opacity": safeOpacity },
+              },
+              customBeforeId
+            )
+          } catch {}
+        } else if (map.getLayer(CUSTOM_BASE_RASTER_LAYER_ID)) {
+          try {
+            map.setPaintProperty(CUSTOM_BASE_RASTER_LAYER_ID, "raster-opacity", safeOpacity)
+          } catch {}
+        }
+        if (map.getLayer(CUSTOM_BASE_RASTER_LAYER_ID)) {
+          try {
+            map.setLayoutProperty(CUSTOM_BASE_RASTER_LAYER_ID, "visibility", visible ? "visible" : "none")
+          } catch {}
+        }
+      }
+    } else if (mode === "tiles" && rs.tile_url_template) {
       const dsId = customBaseLayer.dataset_id || rs.dataset_id
       const resolvedTileUrl = datasetTileUrl(dsId, rs.tile_url_template)
       const existingCustom = map.getSource(CUSTOM_BASE_SOURCE_ID)

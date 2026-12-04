@@ -11,6 +11,7 @@ import {
   Globe,
   ExternalLink,
   FolderOpen,
+  Link2,
 } from "lucide-react"
 import {
   listBaseLayers,
@@ -23,6 +24,11 @@ import {
   datasetSourceImageUrl,
   readableApiError,
 } from "../../api"
+import {
+  parseMapplsWMSUrl,
+  validateMapplsWMSService,
+  createWmsCustomBaseLayer,
+} from "../../lib/mapplsWms"
 import BaseLayerCard from "./BaseLayerCard"
 import BaseLayerPreview from "./BaseLayerPreview"
 
@@ -40,6 +46,7 @@ export default function BaseLayerSelectionModal({
   initialMode = "select", // "select" | "upload"
   workspaceId,
   workspaceName = "Workspace",
+  wmsCustomLayers = [],
   onCancel,
   onConfirmed,
 }) {
@@ -55,7 +62,12 @@ export default function BaseLayerSelectionModal({
   const [search, setSearch] = useState("")
 
   // Upload & Register Custom Base Layer State
-  const [uploadSourceTab, setUploadSourceTab] = useState("upload") // "upload" | "existing"
+  const [uploadSourceTab, setUploadSourceTab] = useState("upload") // "upload" | "existing" | "wms"
+  const [wmsUrlInput, setWmsUrlInput] = useState("")
+  const [wmsParsedConfig, setWmsParsedConfig] = useState(null)
+  const [wmsLayerName, setWmsLayerName] = useState("")
+  const [wmsParseError, setWmsParseError] = useState("")
+  const [wmsLoading, setWmsLoading] = useState(false)
   const [draggingOver, setDraggingOver] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [existingDatasets, setExistingDatasets] = useState([])
@@ -86,7 +98,10 @@ export default function BaseLayerSelectionModal({
         status: "ready",
         is_default: true,
       }
-      const list = libData?.base_layers || []
+      const list = [
+        ...(Array.isArray(wmsCustomLayers) ? wmsCustomLayers : []),
+        ...(libData?.base_layers || []),
+      ]
       setDefaultWorldMap(worldMap)
       setCustomLayers(list)
 
@@ -227,7 +242,7 @@ export default function BaseLayerSelectionModal({
       }
 
       let savedWs = null
-      if (workspaceId) {
+      if (workspaceId && selectedLayer.source_type !== "wms") {
         const wsRes = await selectWorkspaceBaseLayer(workspaceId, {
           base_layer_type: "custom",
           base_layer_id: created.id,
@@ -248,6 +263,47 @@ export default function BaseLayerSelectionModal({
     }
   }
 
+  const handleParseWmsUrl = () => {
+    setWmsParseError("")
+    try {
+      const parsed = parseMapplsWMSUrl(wmsUrlInput)
+      setWmsParsedConfig(parsed)
+      setWmsLayerName(parsed.layers)
+    } catch (err) {
+      setWmsParsedConfig(null)
+      setWmsParseError(err?.message || "Invalid Mappls WMS GetMap URL.")
+    }
+  }
+
+  const handleLoadWmsLayer = async (e) => {
+    if (e?.preventDefault) e.preventDefault()
+    setWmsParseError("")
+    let cfg = wmsParsedConfig
+    if (!cfg) {
+      try {
+        cfg = parseMapplsWMSUrl(wmsUrlInput)
+        setWmsParsedConfig(cfg)
+        if (!wmsLayerName.trim()) setWmsLayerName(cfg.layers)
+      } catch (err) {
+        setWmsParseError(err?.message || "Invalid Mappls WMS GetMap URL.")
+        return
+      }
+    }
+    setWmsLoading(true)
+    try {
+      await validateMapplsWMSService(cfg)
+      const wmsLayer = createWmsCustomBaseLayer(cfg, wmsLayerName.trim() || cfg.layers)
+      onConfirmed?.({
+        baseLayer: wmsLayer,
+        baseLayerType: "custom",
+      })
+    } catch (err) {
+      setWmsParseError(err?.message || "Failed to load Mappls WMS base layer.")
+    } finally {
+      setWmsLoading(false)
+    }
+  }
+
   const filteredCustom = customLayers.filter((bl) => {
     if (!search.trim()) return true
     const q = search.trim().toLowerCase()
@@ -259,24 +315,53 @@ export default function BaseLayerSelectionModal({
     )
   })
 
+  const BuiltInMapplsLayer = {
+    id: "mappls",
+    name: "Mappls",
+    description: "Official Mappls Web Maps SDK v3.0 vector basemap.",
+    source_type: "mappls",
+    source_crs: "EPSG:3857",
+    extent: [68.0, 6.5, 97.5, 37.1],
+    status: "ready",
+    is_default: false,
+  }
+
   const handleConfirmSelection = async () => {
     if (!selectedLayer) return
     const isDefault = Boolean(selectedLayer.is_default || selectedLayer.id === "world_map")
+    const isBuiltInMappls = selectedLayer.id === "mappls"
+    const isMapplsComposite =
+      selectedLayer.id === "mappls_ujjain_cctv" || selectedLayer.source_type === "composite"
     setSaving(true)
     setError("")
     try {
       let savedResult = null
-      if (workspaceId) {
+      if (workspaceId && selectedLayer.source_type !== "wms") {
         const res = await selectWorkspaceBaseLayer(workspaceId, {
           base_layer_type: isDefault ? "world_map" : "custom",
           base_layer_id: isDefault ? "world_map" : selectedLayer.id,
-          selected_view: isDefault ? "world" : "custom",
+          selected_view: isDefault
+            ? "world"
+            : isBuiltInMappls
+              ? "mappls"
+              : isMapplsComposite
+                ? "mappls_ujjain_cctv"
+                : "custom",
+        }).catch((err) => {
+          if (isBuiltInMappls) return null
+          throw err
         })
         savedResult = res?.workspace_base_layer || null
       }
       onConfirmed?.({
         baseLayer: selectedLayer,
-        baseLayerType: isDefault ? "world_map" : "custom",
+        baseLayerType: isDefault
+          ? "world_map"
+          : isBuiltInMappls
+            ? "mappls"
+            : isMapplsComposite
+              ? "mappls_ujjain_cctv"
+              : "custom",
         workspaceBaseLayer: savedResult,
       })
     } catch (err) {
@@ -401,9 +486,101 @@ export default function BaseLayerSelectionModal({
                     <FolderOpen className="w-3.5 h-3.5 text-[#3ecf8e]" />
                     Pick Existing Uploaded Dataset ({existingDatasets.length})
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setUploadSourceTab("wms")}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] text-xs font-semibold cursor-pointer ${
+                      uploadSourceTab === "wms"
+                        ? "bg-neutral-900 dark:bg-[#2a2e37] text-white border border-[#3ecf8e]/50"
+                        : "bg-neutral-100 dark:bg-[#14161a] text-neutral-600 dark:text-neutral-400 border border-neutral-200 dark:border-[#2a2d34]"
+                    }`}
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-[#3ecf8e]" />
+                    WMS URL
+                  </button>
                 </div>
 
-                {uploadSourceTab === "upload" ? (
+                {uploadSourceTab === "wms" ? (
+                  <div className="space-y-4">
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                        Mappls WMS GetMap URL
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="url"
+                          value={wmsUrlInput}
+                          onChange={(e) => {
+                            setWmsUrlInput(e.target.value)
+                            setWmsParsedConfig(null)
+                            setWmsParseError("")
+                          }}
+                          placeholder="https://mgis-apiv2.mappls.com/map/getMap?service=WMS&request=GetMap&version=1.1.1&..."
+                          className="flex-1 px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleParseWmsUrl}
+                          disabled={!wmsUrlInput.trim()}
+                          className="px-3.5 py-2 rounded-[6px] text-xs font-semibold bg-neutral-900 dark:bg-[#2a2e37] text-white border border-[#3ecf8e]/40 hover:border-[#3ecf8e] disabled:opacity-40 cursor-pointer shrink-0"
+                        >
+                          Parse URL
+                        </button>
+                      </div>
+                    </div>
+
+                    {wmsParseError && (
+                      <div className="p-3 rounded-[7px] bg-red-500/10 border border-red-500/30 text-xs text-red-500">
+                        {wmsParseError}
+                      </div>
+                    )}
+
+                    {wmsParsedConfig && (
+                      <div className="rounded-[9px] p-4 border border-emerald-500/35 bg-emerald-500/5 space-y-3 text-xs">
+                        <div className="flex items-center gap-2 font-semibold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <span>Parsed WMS 1.1.1 Service Information</span>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                            Layer Name
+                          </label>
+                          <input
+                            type="text"
+                            value={wmsLayerName}
+                            onChange={(e) => setWmsLayerName(e.target.value)}
+                            placeholder={wmsParsedConfig.layers}
+                            className="w-full px-3 py-1.5 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
+                          <div className="p-2 rounded bg-white/70 dark:bg-[#14161a] border border-neutral-200/70 dark:border-[#2a2d34]">
+                            <div className="text-neutral-500">WMS Version</div>
+                            <div className="font-semibold text-neutral-900 dark:text-white">{wmsParsedConfig.version}</div>
+                          </div>
+                          <div className="p-2 rounded bg-white/70 dark:bg-[#14161a] border border-neutral-200/70 dark:border-[#2a2d34]">
+                            <div className="text-neutral-500">Selected Layer</div>
+                            <div className="font-semibold text-neutral-900 dark:text-white truncate">{wmsParsedConfig.layers}</div>
+                          </div>
+                          <div className="p-2 rounded bg-white/70 dark:bg-[#14161a] border border-neutral-200/70 dark:border-[#2a2d34]">
+                            <div className="text-neutral-500">Image Format</div>
+                            <div className="font-semibold text-neutral-900 dark:text-white">{wmsParsedConfig.format}</div>
+                          </div>
+                          <div className="p-2 rounded bg-white/70 dark:bg-[#14161a] border border-neutral-200/70 dark:border-[#2a2d34]">
+                            <div className="text-neutral-500">CRS</div>
+                            <div className="font-semibold text-neutral-900 dark:text-white">{wmsParsedConfig.crs}</div>
+                          </div>
+                          <div className="p-2 rounded bg-white/70 dark:bg-[#14161a] border border-neutral-200/70 dark:border-[#2a2d34] col-span-2 sm:col-span-2">
+                            <div className="text-neutral-500">Authentication Status</div>
+                            <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              {wmsParsedConfig.has_auth ? "Bearer token configured (hidden)" : "Missing token"}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : uploadSourceTab === "upload" ? (
                   <div
                     onDragOver={(e) => {
                       e.preventDefault()
@@ -530,39 +707,43 @@ export default function BaseLayerSelectionModal({
                   </div>
                 )}
 
-                {/* Name & Description */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                      Base Layer Name *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={registerName}
-                      onChange={(e) => setRegisterName(e.target.value)}
-                      placeholder="e.g., Delhi Base Map"
-                      className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                      Description (optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={registerDesc}
-                      onChange={(e) => setRegisterDesc(e.target.value)}
-                      placeholder="e.g., Municipal boundary & road survey"
-                      className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
-                    />
-                  </div>
-                </div>
+                {uploadSourceTab !== "wms" && (
+                  <>
+                    {/* Name & Description */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                          Base Layer Name *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={registerName}
+                          onChange={(e) => setRegisterName(e.target.value)}
+                          placeholder="e.g., Delhi Base Map"
+                          className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                          Description (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={registerDesc}
+                          onChange={(e) => setRegisterDesc(e.target.value)}
+                          placeholder="e.g., Municipal boundary & road survey"
+                          className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
+                        />
+                      </div>
+                    </div>
 
-                {registerError && (
-                  <div className="p-3 rounded-[7px] bg-red-500/10 border border-red-500/30 text-xs text-red-500">
-                    {registerError}
-                  </div>
+                    {registerError && (
+                      <div className="p-3 rounded-[7px] bg-red-500/10 border border-red-500/30 text-xs text-red-500">
+                        {registerError}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -630,23 +811,28 @@ export default function BaseLayerSelectionModal({
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Left 2 columns: Options 1 & 2 */}
               <div className="lg:col-span-2 space-y-5">
-                {/* Option 1: Default World Map */}
+                {/* Option 1: Built-in Basemap Providers */}
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-[11px] font-bold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-                      Option 1 — Default World Map
+                      Option 1 — Base Map Providers
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {defaultWorldMap && (
                       <BaseLayerCard
-                        layer={defaultWorldMap}
+                        layer={{ ...defaultWorldMap, name: "India / World" }}
                         selected={
                           selectedLayer?.id === "world_map" || Boolean(selectedLayer?.is_default)
                         }
                         onSelect={setSelectedLayer}
                       />
                     )}
+                    <BaseLayerCard
+                      layer={BuiltInMapplsLayer}
+                      selected={selectedLayer?.id === "mappls"}
+                      onSelect={setSelectedLayer}
+                    />
                   </div>
                 </div>
 
@@ -739,7 +925,17 @@ export default function BaseLayerSelectionModal({
             >
               Cancel
             </button>
-            {mode === "upload" ? (
+            {mode === "upload" && uploadSourceTab === "wms" ? (
+              <button
+                type="button"
+                onClick={handleLoadWmsLayer}
+                disabled={wmsLoading || !wmsParsedConfig}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-[6px] text-xs font-bold bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] disabled:opacity-50 cursor-pointer shadow-xs"
+              >
+                {wmsLoading ? "Validating WMS…" : "Load Base Layer"}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            ) : mode === "upload" ? (
               <button
                 type="submit"
                 form="custom-baselayer-upload-form"
