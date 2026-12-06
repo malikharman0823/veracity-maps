@@ -61,19 +61,18 @@ func TestHandlerExportValidationResponses(t *testing.T) {
 	})
 }
 
-func TestBuildExportFilenameAlwaysUsesXtramapcache(t *testing.T) {
+func TestBuildExportFilenameAlwaysUsesZip(t *testing.T) {
 	cases := []struct {
 		outputName string
 		id         string
 		want       string
 	}{
-		{"", "my_layer", "my_layer_base_layer.xtramapcache"},
-		{"..", "my_layer", "my_layer_base_layer.xtramapcache"},
-		{"custom_export", "my_layer", "custom_export.xtramapcache"},
-		{"custom_export.zip", "my_layer", "custom_export.xtramapcache"},
-		{"custom_export.ZIP", "my_layer", "custom_export.xtramapcache"},
-		{"custom_export.xtramapcache", "my_layer", "custom_export.xtramapcache"},
-		{"dir/my layer!.zip", "my_layer", "my_layer_.xtramapcache"},
+		{"", "my_layer", "my_layer_base_layer.zip"},
+		{"..", "my_layer", "my_layer_base_layer.zip"},
+		{"custom_export", "my_layer", "custom_export.zip"},
+		{"custom_export.zip", "my_layer", "custom_export.zip"},
+		{"custom_export.ZIP", "my_layer", "custom_export.ZIP"},
+		{"dir/my layer!.zip", "my_layer", "my_layer_.zip"},
 	}
 
 	for _, tc := range cases {

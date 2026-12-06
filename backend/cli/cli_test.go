@@ -56,9 +56,9 @@ func TestCLIImportScenarios(t *testing.T) {
 			t.Fatalf("Scenario A failed: %v\nOutput:\n%s", err, outBuf.String())
 		}
 
-		expectedFile := filepath.Join(outDir, "public_layer.xtramapcache")
+		expectedFile := filepath.Join(outDir, "public_layer.zip")
 		if _, err := os.Stat(expectedFile); err != nil {
-			t.Fatalf("expected output .xtramapcache at %s: %v", expectedFile, err)
+			t.Fatalf("expected output .zip at %s: %v", expectedFile, err)
 		}
 	})
 
@@ -209,8 +209,8 @@ func TestCLIImportScenarios(t *testing.T) {
 		if tileDownloadRequests > 0 {
 			t.Fatalf("expected 0 batch tile downloads after failed auth, got %d", tileDownloadRequests)
 		}
-		if _, statErr := os.Stat(filepath.Join(dir, "bad_layer.xtramapcache")); !os.IsNotExist(statErr) {
-			t.Fatal("no .xtramapcache should be written on failed auth")
+		if _, statErr := os.Stat(filepath.Join(dir, "bad_layer.zip")); !os.IsNotExist(statErr) {
+			t.Fatal("no .zip should be written on failed auth")
 		}
 		if strings.Contains(outBuf.String(), "wrong-secret-key") || strings.Contains(err.Error(), "wrong-secret-key") {
 			t.Fatal("secret key leaked in output or error")
@@ -244,7 +244,7 @@ func TestCLIImportScenarios(t *testing.T) {
 			t.Fatalf("unexpected test output:\n%s", outBuf.String())
 		}
 
-		// 3. Interactive import (decline save so it doesn't write to CWD exports/)
+		// 3. Interactive import (confirm download, decline preview & save)
 		interactiveInput := strings.Join([]string{
 			srv.URL + "/{z}/{x}/{y}.png",
 			"interactive_layer",
@@ -254,6 +254,7 @@ func TestCLIImportScenarios(t *testing.T) {
 			"-1",
 			"1",
 			"1",
+			"y", // start download
 			"n", // open preview
 			"n", // save file
 		}, "\n") + "\n"
@@ -266,6 +267,69 @@ func TestCLIImportScenarios(t *testing.T) {
 		}
 		if !strings.Contains(outBuf.String(), "Export discarded.") {
 			t.Fatalf("expected Export discarded in output:\n%s", outBuf.String())
+		}
+
+		// 4. Interactive import (decline download confirmation)
+		cancelInput := strings.Join([]string{
+			srv.URL + "/{z}/{x}/{y}.png",
+			"cancelled_layer",
+			"2",
+			"2",
+			"-1",
+			"-1",
+			"1",
+			"1",
+			"n", // decline start download
+		}, "\n") + "\n"
+		outBuf.Reset()
+		runner = newTileRunner(strings.NewReader(cancelInput), &outBuf, &errBuf)
+		runner.httpClient = srv.Client()
+		if err := runner.run(context.Background(), []string{"import"}); err != nil {
+			t.Fatalf("interactive cancel failed: %v\nOutput:\n%s", err, outBuf.String())
+		}
+		if !strings.Contains(outBuf.String(), "Download cancelled.") {
+			t.Fatalf("expected Download cancelled in output:\n%s", outBuf.String())
+		}
+	})
+
+	t.Run("Regional PBF vector tile URL with 404 on 1/0/0", func(t *testing.T) {
+		pbfPayload := []byte{0x1a, 0x05, 0x74, 0x65, 0x73, 0x74, 0x31}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/1/0/0.pbf" || r.URL.Path == "/2/1/1.pbf" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(pbfPayload)
+		}))
+		defer srv.Close()
+
+		outDir := t.TempDir()
+		var outBuf, errBuf bytes.Buffer
+		runner := newTileRunner(strings.NewReader(""), &outBuf, &errBuf)
+		runner.httpClient = srv.Client()
+		runner.openFn = func(s string) error { return nil }
+
+		err := runner.run(context.Background(), []string{
+			"import",
+			"--url", srv.URL + "/{z}/{x}/{y}.pbf",
+			"--name", "Regional PBF Layer",
+			"--bounds", "-1,-1,1,1",
+			"--min-zoom", "2",
+			"--max-zoom", "2",
+			"--output", outDir,
+			"--yes",
+		})
+		if err != nil {
+			t.Fatalf("Regional PBF import failed: %v\nOutput:\n%s", err, outBuf.String())
+		}
+
+		expectedFile := filepath.Join(outDir, "regional_pbf_layer.zip")
+		if _, err := os.Stat(expectedFile); err != nil {
+			t.Fatalf("expected output .zip at %s: %v", expectedFile, err)
+		}
+		if !strings.Contains(outBuf.String(), "Tiles downloaded successfully (3 tiles).") {
+			t.Fatalf("expected 3 downloaded tiles (1 skipped 404), got:\n%s", outBuf.String())
 		}
 	})
 }

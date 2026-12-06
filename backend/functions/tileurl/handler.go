@@ -142,7 +142,7 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate a safe .xtramapcache download filename.
+	// Generate a safe .zip download filename.
 	filename := buildExportFilename(req.OutputName, req.ID)
 
 	disposition := mime.FormatMediaType(
@@ -152,7 +152,7 @@ func (h *Handler) Export(w http.ResponseWriter, r *http.Request) {
 		},
 	)
 
-	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", disposition)
 	w.Header().Set("Content-Length", fmt.Sprintf(
 		"%d",
@@ -170,14 +170,11 @@ func buildExportFilename(outputName, id string) string {
 	filename = filepath.Base(filename)
 
 	if filename == "" || filename == "." || filename == ".." || filename == string(filepath.Separator) || filename == "/" {
-		filename = strings.TrimSpace(id) + "_base_layer.xtramapcache"
+		filename = strings.TrimSpace(id) + "_base_layer.zip"
 	}
 
-	lowerFilename := strings.ToLower(filename)
-	if strings.HasSuffix(lowerFilename, ".zip") {
-		filename = filename[:len(filename)-4] + ".xtramapcache"
-	} else if !strings.HasSuffix(lowerFilename, ".xtramapcache") {
-		filename += ".xtramapcache"
+	if !strings.HasSuffix(strings.ToLower(filename), ".zip") {
+		filename += ".zip"
 	}
 
 	return unsafeFilenameChars.ReplaceAllString(filename, "_")

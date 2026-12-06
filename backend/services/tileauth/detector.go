@@ -86,6 +86,8 @@ func DetectImageFormat(parsedURL *url.URL) string {
 		return "JPEG"
 	case strings.HasSuffix(lowerPath, ".webp"):
 		return "WEBP"
+	case strings.HasSuffix(lowerPath, ".pbf"), strings.HasSuffix(lowerPath, ".mvt"):
+		return "PBF"
 	default:
 		return "PNG"
 	}

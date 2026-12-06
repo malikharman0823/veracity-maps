@@ -9,8 +9,7 @@ import (
 )
 
 const (
-	maxTileURLExportTiles = 100000
-	maxTileURLExportZoom  = 21
+	maxTileURLExportZoom = 21
 )
 
 var validTileLayerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -136,21 +135,13 @@ func ValidateTileURLExportRequest(req TileURLExportRequest) error {
 		return fmt.Errorf("workers must be 0 (default) or between 1 and 16")
 	}
 
-	tiles, err := CalculateXYZTilesForBounds(req.Bounds, minZoom, maxZoom)
+	totalTiles, _, err := CountXYZTilesForBounds(req.Bounds, minZoom, maxZoom)
 	if err != nil {
 		return fmt.Errorf("could not calculate tile coverage: %w", err)
 	}
 
-	if len(tiles) == 0 {
+	if totalTiles == 0 {
 		return fmt.Errorf("no tiles intersect the selected bounds")
-	}
-
-	if len(tiles) > maxTileURLExportTiles {
-		return fmt.Errorf(
-			"export contains %d tiles; maximum allowed is %d",
-			len(tiles),
-			maxTileURLExportTiles,
-		)
 	}
 
 	return nil

@@ -3,6 +3,7 @@ package services
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -78,13 +79,22 @@ func ExportTilesToXtraMapCache(
 	downloadCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	jobs := make(chan xyzTileCoord)
+	jobs := make(chan XYZTileCoord)
 	errCh := make(chan error, 1)
 
 	var wg sync.WaitGroup
 	var totalBytes atomic.Int64
 	var completedCount atomic.Int64
+	var writtenCount atomic.Int64
 	totalCount := len(tiles)
+
+	tileExt := "png"
+	if strings.EqualFold(strings.TrimSpace(req.TileFormat), "pbf") ||
+		strings.Contains(strings.ToLower(req.URLTemplate), ".pbf") ||
+		strings.Contains(strings.ToLower(req.URLTemplate), ".mvt") {
+		tileExt = "pbf"
+		req.TileFormat = "pbf"
+	}
 
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
@@ -99,15 +109,22 @@ func ExportTilesToXtraMapCache(
 					downloadCtx,
 					client,
 					req.URLTemplate,
-					tile.z,
-					tile.x,
-					tile.y,
+					tile.Z,
+					tile.X,
+					tile.Y,
 					opts.Auth,
 					opts.MaxRetries,
 				)
 				if err != nil {
+					if errors.Is(err, ErrTileNotFound) {
+						done := int(completedCount.Add(1))
+						if opts.OnProgress != nil {
+							opts.OnProgress(done, totalCount)
+						}
+						continue
+					}
 					select {
-					case errCh <- fmt.Errorf("failed to download tile %d/%d/%d: %s", tile.z, tile.x, tile.y, opts.Auth.Redact(err.Error())):
+					case errCh <- fmt.Errorf("failed to download tile %d/%d/%d: %s", tile.Z, tile.X, tile.Y, opts.Auth.Redact(err.Error())):
 					default:
 					}
 					cancel()
@@ -124,9 +141,9 @@ func ExportTilesToXtraMapCache(
 				}
 
 				tileRel := filepath.Join(
-					fmt.Sprintf("%d", tile.z),
-					fmt.Sprintf("%d", tile.x),
-					fmt.Sprintf("%d.png", tile.y),
+					fmt.Sprintf("%d", tile.Z),
+					fmt.Sprintf("%d", tile.X),
+					fmt.Sprintf("%d.%s", tile.Y, tileExt),
 				)
 				tileFullPath := filepath.Join(tempTileDir, tileRel)
 				if err := os.MkdirAll(filepath.Dir(tileFullPath), 0o755); err != nil {
@@ -139,13 +156,14 @@ func ExportTilesToXtraMapCache(
 				}
 				if err := os.WriteFile(tileFullPath, data, 0o600); err != nil {
 					select {
-					case errCh <- fmt.Errorf("failed to write temporary tile %d/%d/%d: %w", tile.z, tile.x, tile.y, err):
+					case errCh <- fmt.Errorf("failed to write temporary tile %d/%d/%d: %w", tile.Z, tile.X, tile.Y, err):
 					default:
 					}
 					cancel()
 					return
 				}
 
+				writtenCount.Add(1)
 				done := int(completedCount.Add(1))
 				if opts.OnProgress != nil {
 					opts.OnProgress(done, totalCount)
@@ -177,12 +195,36 @@ func ExportTilesToXtraMapCache(
 		return 0, err
 	}
 
-	if int(completedCount.Load()) != totalCount {
-		return 0, fmt.Errorf("incomplete download: received %d of %d tiles", completedCount.Load(), totalCount)
+	actualWritten := int(writtenCount.Load())
+	if actualWritten == 0 {
+		return 0, fmt.Errorf("no tiles found in the requested bounds (all %d tiles returned HTTP 404)", totalCount)
+	}
+
+	if err := PackageTileDirToXtraMapCache(req, tempTileDir, tileExt, actualWritten, outputPath); err != nil {
+		return 0, err
+	}
+
+	return actualWritten, nil
+}
+
+// PackageTileDirToXtraMapCache writes metadata, XML, HTML viewers, and all tiles under tileDir
+// into a Viewscape-compatible .xtramapcache archive atomically via a .tmp file.
+func PackageTileDirToXtraMapCache(req TileURLExportRequest, tileDir, tileExt string, actualWritten int, outputPath string) error {
+	if actualWritten <= 0 {
+		return fmt.Errorf("no tiles available to package")
+	}
+
+	minZoom := 0
+	maxZoom := maxTileURLExportZoom
+	if req.MinZoom != nil {
+		minZoom = *req.MinZoom
+	}
+	if req.MaxZoom != nil {
+		maxZoom = *req.MaxZoom
 	}
 
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return 0, fmt.Errorf("failed to create output directory: %w", err)
+		return fmt.Errorf("failed to create output directory: %w", err)
 	}
 
 	tmpArchivePath := outputPath + ".tmp"
@@ -190,7 +232,7 @@ func ExportTilesToXtraMapCache(
 
 	outFile, err := os.OpenFile(tmpArchivePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return 0, fmt.Errorf("failed to create temporary archive: %w", err)
+		return fmt.Errorf("failed to create temporary archive: %w", err)
 	}
 
 	cleanupTmp := true
@@ -202,39 +244,48 @@ func ExportTilesToXtraMapCache(
 	}()
 
 	zw := zip.NewWriter(outFile)
-	if err := writeXtraMapCacheAssets(zw, req, totalCount); err != nil {
-		return 0, err
+	if err := writeXtraMapCacheAssets(zw, req, actualWritten); err != nil {
+		return err
 	}
 
-	for _, tile := range tiles {
-		zipEntry := fmt.Sprintf("%d/%d/%d.png", tile.z, tile.x, tile.y)
-		diskPath := filepath.Join(
-			tempTileDir,
-			fmt.Sprintf("%d", tile.z),
-			fmt.Sprintf("%d", tile.x),
-			fmt.Sprintf("%d.png", tile.y),
-		)
-		if err := streamTileFileToZipWriter(zw, zipEntry, diskPath); err != nil {
-			return 0, err
+	for z := minZoom; z <= maxZoom; z++ {
+		zTiles, err := CalculateXYZTilesForBounds(req.Bounds, z, z)
+		if err != nil {
+			return err
+		}
+		for _, tile := range zTiles {
+			zipEntry := fmt.Sprintf("%d/%d/%d.%s", tile.Z, tile.X, tile.Y, tileExt)
+			diskPath := filepath.Join(
+				tileDir,
+				fmt.Sprintf("%d", tile.Z),
+				fmt.Sprintf("%d", tile.X),
+				fmt.Sprintf("%d.%s", tile.Y, tileExt),
+			)
+			if _, statErr := os.Stat(diskPath); os.IsNotExist(statErr) {
+				continue
+			}
+			if err := streamTileFileToZipWriter(zw, zipEntry, diskPath); err != nil {
+				return err
+			}
 		}
 	}
 
 	if err := zw.Close(); err != nil {
-		return 0, fmt.Errorf("could not finalize .xtramapcache archive: %w", err)
+		return fmt.Errorf("could not finalize .xtramapcache archive: %w", err)
 	}
 	if err := outFile.Sync(); err != nil {
-		return 0, fmt.Errorf("could not flush .xtramapcache archive: %w", err)
+		return fmt.Errorf("could not flush .xtramapcache archive: %w", err)
 	}
 	if err := outFile.Close(); err != nil {
-		return 0, fmt.Errorf("could not close .xtramapcache archive: %w", err)
+		return fmt.Errorf("could not close .xtramapcache archive: %w", err)
 	}
 
 	if err := os.Rename(tmpArchivePath, outputPath); err != nil {
-		return 0, fmt.Errorf("could not save final .xtramapcache file: %w", err)
+		return fmt.Errorf("could not save final .xtramapcache file: %w", err)
 	}
 
 	cleanupTmp = false
-	return totalCount, nil
+	return nil
 }
 
 func streamTileFileToZipWriter(zw *zip.Writer, zipEntry, diskPath string) error {

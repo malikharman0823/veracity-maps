@@ -20,7 +20,7 @@ func TestExportTilesToXtraMapCacheAndPreview(t *testing.T) {
 	defer srv.Close()
 
 	outDir := t.TempDir()
-	outPath := filepath.Join(outDir, "test_layer.xtramapcache")
+	outPath := filepath.Join(outDir, "test_layer.zip")
 
 	z := 2
 	req := TileURLExportRequest{

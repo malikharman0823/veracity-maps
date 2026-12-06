@@ -79,7 +79,7 @@ func downloadXYZTilesWithClient(
 		client = NewSafeTileHTTPClient()
 	}
 
-	jobs := make(chan xyzTileCoord)
+	jobs := make(chan XYZTileCoord)
 	results := make(chan DownloadedTile, workers)
 	errors := make(chan error, 1)
 
@@ -102,16 +102,16 @@ func downloadXYZTilesWithClient(
 					downloadCtx,
 					client,
 					req.URLTemplate,
-					tile.z,
-					tile.x,
-					tile.y,
+					tile.Z,
+					tile.X,
+					tile.Y,
 				)
 
 				if err != nil {
 					select {
 					case errors <- fmt.Errorf(
 						"failed to download tile %d/%d/%d: %w",
-						tile.z, tile.x, tile.y, err,
+						tile.Z, tile.X, tile.Y, err,
 					):
 					default:
 					}
@@ -136,9 +136,9 @@ func downloadXYZTilesWithClient(
 				results <- DownloadedTile{
 					Path: fmt.Sprintf(
 						"%d/%d/%d.png",
-						tile.z,
-						tile.x,
-						tile.y,
+						tile.Z,
+						tile.X,
+						tile.Y,
 					),
 					Data: data,
 				}

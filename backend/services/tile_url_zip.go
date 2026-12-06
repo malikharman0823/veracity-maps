@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-var validTileZipPath = regexp.MustCompile(`^\d+/\d+/\d+\.png$`)
+var validTileZipPath = regexp.MustCompile(`^\d+/\d+/\d+\.(png|pbf)$`)
 
 // CreateTileURLExportZIP writes downloaded tiles into the
 // Viewscape-compatible custom base-layer ZIP format.
@@ -107,6 +107,11 @@ func writeXtraMapCacheAssets(zw *zip.Writer, req TileURLExportRequest, totalTile
 		sourceType = "xyz"
 	}
 
+	tileFormat := strings.ToLower(strings.TrimSpace(req.TileFormat))
+	if tileFormat == "" {
+		tileFormat = "png"
+	}
+
 	metadata := map[string]interface{}{
 		"name":            req.Name,
 		"base_layer_name": req.Name,
@@ -114,8 +119,8 @@ func writeXtraMapCacheAssets(zw *zip.Writer, req TileURLExportRequest, totalTile
 		"provider":        "Custom URL",
 		"version":         "1.1.0",
 		"type":            "overlay",
-		"format":          "png",
-		"tile_format":     "png",
+		"format":          tileFormat,
+		"tile_format":     tileFormat,
 		"tile_scheme":     "xyz",
 		"tile_size":       256,
 		"minzoom":         fmt.Sprintf("%d", minZoom),
@@ -128,7 +133,7 @@ func writeXtraMapCacheAssets(zw *zip.Writer, req TileURLExportRequest, totalTile
 		"profile":         "mercator",
 		"bounds":          []float64{west, south, east, north},
 		"crs":             "EPSG:3857",
-		"description":     fmt.Sprintf("Custom URL %s Basemap (%s, 256×256 PNG)", strings.ToUpper(sourceType), req.Name),
+		"description":     fmt.Sprintf("Custom URL %s Basemap (%s, 256×256 %s)", strings.ToUpper(sourceType), req.Name, strings.ToUpper(tileFormat)),
 		"attribution":     attribution,
 		"created_at":      time.Now().UTC().Format(time.RFC3339),
 		"source_layers": []map[string]interface{}{
@@ -157,7 +162,7 @@ func writeXtraMapCacheAssets(zw *zip.Writer, req TileURLExportRequest, totalTile
 		return err
 	}
 
-	xmlContent := buildBaseLayerTileMapResourceXML(req.Name, req.Bounds, minZoom, maxZoom)
+	xmlContent := buildBaseLayerTileMapResourceXML(req.Name, req.Bounds, minZoom, maxZoom, tileFormat)
 	if err := addBytesToZipWriter(zw, "tilemapresource.xml", []byte(xmlContent)); err != nil {
 		return err
 	}
@@ -197,9 +202,16 @@ func addBytesToZipWriter(zw *zip.Writer, name string, data []byte) error {
 	return nil
 }
 
-func buildBaseLayerTileMapResourceXML(name string, bounds []float64, minZoom, maxZoom int) string {
+func buildBaseLayerTileMapResourceXML(name string, bounds []float64, minZoom, maxZoom int, tileFormat string) string {
 	west, south, east, north := bounds[0], bounds[1], bounds[2], bounds[3]
 	escapedName := html.EscapeString(name)
+
+	mimeType := "image/png"
+	ext := "png"
+	if strings.EqualFold(tileFormat, "pbf") {
+		mimeType = "application/x-protobuf"
+		ext = "pbf"
+	}
 
 	var tileSets strings.Builder
 	const initialResolution = 156543.03392804097
@@ -215,11 +227,11 @@ func buildBaseLayerTileMapResourceXML(name string, bounds []float64, minZoom, ma
   <SRS>EPSG:3857</SRS>
   <BoundingBox minx="%.7f" miny="%.7f" maxx="%.7f" maxy="%.7f"/>
   <Origin x="%.7f" y="%.7f"/>
-  <TileFormat width="256" height="256" mime-type="image/png" extension="png"/>
+  <TileFormat width="256" height="256" mime-type="%s" extension="%s"/>
   <TileSets profile="global-mercator">
 %s  </TileSets>
 </TileMap>
-`, escapedName, west, south, east, north, west, south, tileSets.String())
+`, escapedName, west, south, east, north, west, south, mimeType, ext, tileSets.String())
 }
 
 func buildOfflineBaseLayerViewerHTML(name, attribution string, bounds []float64, minZoom, maxZoom, initialZoom int) string {

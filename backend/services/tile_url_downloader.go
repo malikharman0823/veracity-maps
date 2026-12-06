@@ -20,6 +20,9 @@ import (
 
 const maxTileResponseSize = 10 * 1024 * 1024 // 10 MB
 
+// ErrTileNotFound indicates the tile server returned HTTP 404 for a coordinate.
+var ErrTileNotFound = errors.New("tile not found (HTTP 404)")
+
 // FetchXYZTile downloads and validates one XYZ tile.
 func FetchXYZTile(
 	ctx context.Context,
@@ -130,6 +133,9 @@ func fetchTileOnce(
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, false, ErrTileNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		retryable := resp.StatusCode == http.StatusTooManyRequests ||
 			resp.StatusCode >= 500
@@ -150,6 +156,10 @@ func fetchTileOnce(
 	}
 	if len(data) > maxTileResponseSize {
 		return nil, false, fmt.Errorf("tile response exceeds the 10 MB limit")
+	}
+
+	if isVectorTilePayload(tileURL, resp.Header.Get("Content-Type"), data) {
+		return data, false, nil
 	}
 
 	config, format, err := image.DecodeConfig(bytes.NewReader(data))
@@ -185,4 +195,17 @@ func fetchTileOnce(
 	}
 
 	return nil, false, fmt.Errorf("only PNG and JPEG tiles are currently supported (got %s)", format)
+}
+
+func isVectorTilePayload(tileURL, contentType string, data []byte) bool {
+	lowerCT := strings.ToLower(contentType)
+	if strings.Contains(lowerCT, "protobuf") || strings.Contains(lowerCT, "mapbox-vector-tile") {
+		return !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<"))
+	}
+	if parsed, err := url.Parse(strings.ToLower(tileURL)); err == nil {
+		if strings.HasSuffix(parsed.Path, ".pbf") || strings.HasSuffix(parsed.Path, ".mvt") {
+			return !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<"))
+		}
+	}
+	return false
 }

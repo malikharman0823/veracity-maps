@@ -89,8 +89,14 @@ func TestTileAccess(ctx context.Context, client *http.Client, urlTemplate string
 
 	if strings.Contains(strings.ToLower(res.ContentType), "text/html") {
 		res.FailureCategory = "html_response"
-		res.ErrorMessage = "server returned HTML instead of an image tile (possible login or error page)"
+		res.ErrorMessage = "server returned HTML instead of a tile (possible login or error page)"
 		return res, fmt.Errorf("%s", res.ErrorMessage)
+	}
+
+	if isVectorTileResponse(sampleURL, res.ContentType, data) {
+		res.ValidImage = true
+		res.ImageFormat = "pbf"
+		return res, nil
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
@@ -135,4 +141,21 @@ func hasPNGOrJPEGSignature(data []byte) bool {
 		return true
 	}
 	return len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF
+}
+
+func isVectorTileResponse(sampleURL, contentType string, data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	lowerURL := strings.ToLower(sampleURL)
+	lowerCT := strings.ToLower(contentType)
+	if strings.Contains(lowerCT, "protobuf") || strings.Contains(lowerCT, "mapbox-vector-tile") {
+		return true
+	}
+	if parsed, err := url.Parse(lowerURL); err == nil {
+		if strings.HasSuffix(parsed.Path, ".pbf") || strings.HasSuffix(parsed.Path, ".mvt") {
+			return !bytes.HasPrefix(bytes.TrimSpace(data), []byte("<"))
+		}
+	}
+	return false
 }

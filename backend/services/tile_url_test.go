@@ -87,11 +87,15 @@ func TestValidateTileURLExportRequest(t *testing.T) {
 		{"invalid tile_size", func(r *TileURLExportRequest) { r.TileSize = 512 }},
 		{"too many workers", func(r *TileURLExportRequest) { r.Workers = 32 }},
 		{"negative workers", func(r *TileURLExportRequest) { r.Workers = -1 }},
-		{"excessive tile count", func(r *TileURLExportRequest) {
-			r.Bounds = []float64{-180, -85, 180, 85}
-			r.MinZoom = intPtr(0)
-			r.MaxZoom = intPtr(21)
-		}},
+	}
+
+	// Verify exports exceeding 100,000 tiles are now allowed.
+	largeReq := validBaseRequest()
+	largeReq.Bounds = []float64{-180, -85, 180, 85}
+	largeReq.MinZoom = intPtr(0)
+	largeReq.MaxZoom = intPtr(10)
+	if err := ValidateTileURLExportRequest(largeReq); err != nil {
+		t.Fatalf("expected large (>100k tiles) export request to be allowed, got: %v", err)
 	}
 
 	for _, tc := range cases {

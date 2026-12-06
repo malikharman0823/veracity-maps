@@ -26,6 +26,9 @@ type TileURLExportRequest struct {
 	// Current Viewscape package uses 256px tiles.
 	TileSize int `json:"tile_size,omitempty"`
 
+	// Tile format: "png" (default) or "pbf".
+	TileFormat string `json:"tile_format,omitempty"`
+
 	// Number of parallel download workers.
 	Workers int `json:"workers,omitempty"`
 

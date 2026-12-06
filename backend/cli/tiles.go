@@ -68,10 +68,10 @@ func (tr *tileRunner) printTilesHelp() {
   veracity-maps tiles <subcommand> [flags]
 
 Subcommands:
-  import    Analyze URL, validate auth, download tiles, preview, and export .xtramapcache
+  import    Analyze URL, validate auth, download tiles, preview, and export .zip
   analyze   Analyze a tile URL and report provider, scheme, format, and auth requirements
   test      Test tile server access with an optional credentials JSON file
-  preview   Open an offline HTML preview from a .xtramapcache file`)
+  preview   Open an offline HTML preview from an exported .zip file`)
 }
 
 func (tr *tileRunner) runAnalyze(ctx context.Context, args []string) error {
@@ -148,7 +148,7 @@ func (tr *tileRunner) runTest(ctx context.Context, args []string) error {
 func (tr *tileRunner) runPreview(args []string) error {
 	fs := flag.NewFlagSet("tiles preview", flag.ContinueOnError)
 	fs.SetOutput(tr.errOut)
-	fileFlag := fs.String("file", "", "Path to .xtramapcache file")
+	fileFlag := fs.String("file", "", "Path to exported .zip file")
 	noOpen := fs.Bool("no-open", false, "Do not launch browser automatically")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -158,7 +158,7 @@ func (tr *tileRunner) runPreview(args []string) error {
 	cachePath := strings.TrimSpace(*fileFlag)
 	if cachePath == "" {
 		var err error
-		cachePath, err = p.askRequiredString("Enter .xtramapcache file path")
+		cachePath, err = p.askRequiredString("Enter .zip file path")
 		if err != nil {
 			return err
 		}
@@ -189,7 +189,7 @@ func (tr *tileRunner) runImport(ctx context.Context, args []string) error {
 	minZoomFlag := fs.Int("min-zoom", -1, "Minimum zoom level (0-21)")
 	maxZoomFlag := fs.Int("max-zoom", -1, "Maximum zoom level (0-21)")
 	workersFlag := fs.Int("workers", 8, "Number of concurrent download workers (1-16)")
-	outputFlag := fs.String("output", "", "Output directory or .xtramapcache file path")
+	outputFlag := fs.String("output", "", "Output directory or .zip file path")
 	previewFlag := fs.Bool("preview", false, "Open preview automatically without prompting")
 	yesFlag := fs.Bool("yes", false, "Save output automatically without prompting")
 	if err := fs.Parse(args); err != nil {
@@ -325,6 +325,11 @@ func (tr *tileRunner) runImport(ctx context.Context, args []string) error {
 		sourceType = "tms"
 	}
 
+	tileFormat := "png"
+	if analysis.ImageFormat == "PBF" {
+		tileFormat = "pbf"
+	}
+
 	req := services.TileURLExportRequest{
 		SourceType:  sourceType,
 		Name:        exportName,
@@ -334,6 +339,7 @@ func (tr *tileRunner) runImport(ctx context.Context, args []string) error {
 		MinZoom:     &minZoom,
 		MaxZoom:     &maxZoom,
 		TileSize:    256,
+		TileFormat:  tileFormat,
 		Workers:     *workersFlag,
 	}
 
@@ -343,13 +349,27 @@ func (tr *tileRunner) runImport(ctx context.Context, args []string) error {
 
 	finalOutputPath := resolveOutputCachePath(*outputFlag, exportID)
 
-	// Stage export to a temporary .xtramapcache first until preview/save confirmation.
+	if interactive && !*yesFlag {
+		if tiles, calcErr := services.CalculateXYZTilesForBounds(bounds, minZoom, maxZoom); calcErr == nil {
+			fmt.Fprintf(tr.out, "\nReady to download %d tiles (zoom %d-%d) to %s.\n", len(tiles), minZoom, maxZoom, finalOutputPath)
+		}
+		confirmDownload, err := p.askYesNo("Start download?", true)
+		if err != nil {
+			return err
+		}
+		if !confirmDownload {
+			fmt.Fprintln(tr.out, "Download cancelled.")
+			return nil
+		}
+	}
+
+	// Stage export to a temporary .zip first until preview/save confirmation.
 	stagedDir, err := os.MkdirTemp("", "veracity-export-*")
 	if err != nil {
 		return fmt.Errorf("failed to create staging directory: %w", err)
 	}
 	defer os.RemoveAll(stagedDir)
-	stagedPath := filepath.Join(stagedDir, exportID+".xtramapcache")
+	stagedPath := filepath.Join(stagedDir, exportID+".zip")
 
 	fmt.Fprintln(tr.out, "\nStarting tile download...")
 	lastPct := -1
@@ -373,7 +393,7 @@ func (tr *tileRunner) runImport(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(tr.out, "\nTiles downloaded successfully (%d tiles).\n", written)
-	fmt.Fprintln(tr.out, "Generating .xtramapcache...")
+	fmt.Fprintln(tr.out, "Generating .zip...")
 	fmt.Fprintln(tr.out, "Export completed.")
 
 	previewDir, err := os.MkdirTemp("", "veracity-preview-*")
@@ -412,7 +432,7 @@ func (tr *tileRunner) runImport(ctx context.Context, args []string) error {
 		return fmt.Errorf("failed to create output directory: %w", err)
 	}
 	if err := copyFileAtomic(stagedPath, finalOutputPath); err != nil {
-		return fmt.Errorf("failed to save .xtramapcache file: %w", err)
+		return fmt.Errorf("failed to save .zip file: %w", err)
 	}
 
 	fmt.Fprintf(tr.out, "\nOutput:\n%s\n", finalOutputPath)
@@ -457,6 +477,11 @@ func (tr *tileRunner) loadAndResolveCredentials(ctx context.Context, path string
 func (tr *tileRunner) verifyAccessAndPrint(ctx context.Context, normalizedURL string, applied *tileauth.AppliedAuth) error {
 	res, err := tileauth.TestTileAccess(ctx, tr.httpClient, normalizedURL, applied)
 	if err != nil {
+		if res != nil && res.FailureCategory == "not_found" {
+			fmt.Fprintln(tr.out, "[WARN] Sample tile 1/0/0 returned HTTP 404 (layer may have regional/sparse coverage).")
+			fmt.Fprintln(tr.out, "[PASS] Tile endpoint reachable (no authentication failure detected).")
+			return nil
+		}
 		fmt.Fprintln(tr.out, "\n[FAIL] Authentication unsuccessful")
 		fmt.Fprintln(tr.out, "\nPossible causes:")
 		fmt.Fprintln(tr.out, "- Invalid API key.")
@@ -473,7 +498,11 @@ func (tr *tileRunner) verifyAccessAndPrint(ctx context.Context, normalizedURL st
 		fmt.Fprintln(tr.out, "[PASS] Authentication applied")
 	}
 	fmt.Fprintln(tr.out, "[PASS] Tile endpoint reachable")
-	fmt.Fprintf(tr.out, "[PASS] Valid %s tile received (%dx%d)\n", strings.ToUpper(res.ImageFormat), res.Width, res.Height)
+	if res.Width > 0 && res.Height > 0 {
+		fmt.Fprintf(tr.out, "[PASS] Valid %s tile received (%dx%d)\n", strings.ToUpper(res.ImageFormat), res.Width, res.Height)
+	} else {
+		fmt.Fprintf(tr.out, "[PASS] Valid %s tile received\n", strings.ToUpper(res.ImageFormat))
+	}
 	fmt.Fprintln(tr.out, "\nAccess verified.")
 	return nil
 }
@@ -510,12 +539,12 @@ func parseBoundsCSV(raw string) ([]float64, error) {
 func resolveOutputCachePath(outputFlag, id string) string {
 	trimmed := strings.TrimSpace(outputFlag)
 	if trimmed == "" {
-		return filepath.Join("exports", id+".xtramapcache")
+		return filepath.Join("exports", id+".zip")
 	}
-	if strings.HasSuffix(strings.ToLower(trimmed), ".xtramapcache") {
+	if strings.HasSuffix(strings.ToLower(trimmed), ".zip") {
 		return trimmed
 	}
-	return filepath.Join(trimmed, id+".xtramapcache")
+	return filepath.Join(trimmed, id+".zip")
 }
 
 func copyFileAtomic(src, dst string) error {

@@ -1,16 +1,16 @@
 # How to Use & Commands Guide — Veracity Maps CLI
 
-The `veracity-maps` CLI analyzes tile server URLs, detects authentication requirements, validates credentials, downloads XYZ/TMS tiles, generates an offline HTML preview, and exports a Viewscape-compatible `.xtramapcache` archive.
+The `veracity-maps` CLI analyzes tile server URLs, detects authentication requirements, validates credentials, downloads XYZ/TMS tiles, generates an offline HTML preview, and exports a Viewscape-compatible `.zip` archive.
 
 ---
 
 ## Commands Overview
 
 ```text
-veracity-maps tiles import    # Interactive or flag-driven full workflow -> .xtramapcache
+veracity-maps tiles import    # Interactive or flag-driven full workflow -> .zip
 veracity-maps tiles analyze   # Inspect URL, provider, scheme, format, and auth requirements
 veracity-maps tiles test      # Verify tile endpoint access (with optional credentials JSON)
-veracity-maps tiles preview   # Open an offline HTML preview from an existing .xtramapcache file
+veracity-maps tiles preview   # Open an offline HTML preview from an exported .zip file
 ```
 
 ---
@@ -30,9 +30,10 @@ The CLI will:
 2. Analyze the URL and probe the endpoint to check if authentication is required.
 3. If authentication is required, ask for a JSON credentials file and test access before downloading any tiles.
 4. Prompt for export name, zoom range (`0`–`21`), and geographic bounds (`west`, `south`, `east`, `north`).
-5. Download tiles concurrently with progress reporting and generate the `.xtramapcache` package.
-6. Generate a local offline HTML preview and ask whether to open it in your browser.
-7. Ask whether to save the `.xtramapcache` file locally.
+5. Display the tile count and output `.zip` path, then ask **`Start download? [Y/n]`** before downloading.
+6. Download tiles concurrently with progress reporting and generate the `.zip` package.
+7. Generate a local offline HTML preview and ask whether to open it in your browser.
+8. Ask whether to save the `.zip` file locally.
 
 ### Non-Interactive Mode (Flags)
 
@@ -59,9 +60,9 @@ veracity-maps tiles import `
 | `--min-zoom` | Minimum zoom level (`0`–`21`) | `10` (non-interactive) |
 | `--max-zoom` | Maximum zoom level (`0`–`21`) | `12` (non-interactive) |
 | `--workers` | Concurrent download workers (`1`–`16`) | `8` |
-| `--output` | Output directory or `.xtramapcache` file path | `exports/<id>.xtramapcache` |
+| `--output` | Output directory or `.zip` file path | `exports/<id>.zip` |
 | `--preview` | Open offline HTML preview automatically | `false` |
-| `--yes` | Save output `.xtramapcache` without prompting | `false` (interactive) / `true` (non-interactive) |
+| `--yes` | Save output `.zip` without prompting | `false` (interactive) / `true` (non-interactive) |
 
 ---
 
@@ -97,10 +98,10 @@ Checks HTTP status, `Content-Type` (rejects HTML login/error pages), image forma
 
 ## 4. `tiles preview`
 
-Unpack and open the offline HTML viewer from an existing `.xtramapcache` file:
+Unpack and open the offline HTML viewer from an existing `.zip` file:
 
 ```powershell
-veracity-maps tiles preview --file "./exports/my_base_layer.xtramapcache"
+veracity-maps tiles preview --file "./exports/my_base_layer.zip"
 ```
 
 Use `--no-open` to print the extracted `index.html` path without launching a browser.
@@ -186,10 +187,10 @@ Optional overrides: `"query_param": "apikey"` or `"header_name": "X-API-Key"`.
 
 ---
 
-## Output Format (`.xtramapcache`)
+## Output Format (`.zip`)
 
-Every export produces a `.xtramapcache` archive containing:
+Every export produces a `.zip` archive containing:
 - `metadata.json` (`EPSG:3857`, `xyz`, `tile_size: 256`, bounds, zoom range, export statistics)
 - `tilemapresource.xml` (`global-mercator` TMS resource definition)
 - `leaflet.html` and `index.html` (self-contained offline pan/zoom viewer)
-- `{z}/{x}/{y}.png` (256×256 PNG tiles stored uncompressed)
+- `{z}/{x}/{y}.png` (or `{z}/{x}/{y}.pbf` for vector tiles), stored uncompressed
