@@ -1422,6 +1422,10 @@ func (r *MSSQLGISRepository) UpdateLayerGeoreferenceByDatasetID(ctx context.Cont
 			targets = append(targets, rd)
 		}
 	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return rowsErr
+	}
 	_ = rows.Close()
 
 	now := time.Now().UTC()
