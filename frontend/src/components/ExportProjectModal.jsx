@@ -8,21 +8,13 @@ import {
   Download,
   FolderArchive,
   Layers,
-  Share2,
-  Copy,
-  Check,
-  Trash2,
   FolderOpen,
 } from "lucide-react"
 import {
   exportCustomLocalTilesZip,
   exportCustomBaseLayerZip,
   getCustomBaseLayerExportProgress,
-  getArcGISBaseLayerTileUrlTemplate,
-  testArcGISBaseLayerService,
   openMTMapPackage,
-  publishSharedMap,
-  deleteSharedMap,
 } from "../api"
 
 function lonLatToTileXYZ(lon, lat, z) {
@@ -84,18 +76,10 @@ export default function ExportProjectModal({
   const [baseLayerUseCache, setBaseLayerUseCache] = useState(true)
   const [baseLayerSkipEmpty, setBaseLayerSkipEmpty] = useState(true)
   const [baseLayerExtentMode, setBaseLayerExtentMode] = useState("full")
-  const [baseLayerFormat, setBaseLayerFormat] = useState("custom_local_tiles")
+  const [baseLayerFormat, setBaseLayerFormat] = useState("xtramapcache")
   const [baseLayerExportProgress, setBaseLayerExportProgress] = useState(null)
   const [baseLayerExportError, setBaseLayerExportError] = useState("")
   const [canResumeBaseLayer, setCanResumeBaseLayer] = useState(false)
-  const [tileUrlCopied, setTileUrlCopied] = useState(false)
-  const [sourceUrlCopied, setSourceUrlCopied] = useState(false)
-  const [testingTileUrl, setTestingTileUrl] = useState(false)
-  const [tileUrlStatus, setTileUrlStatus] = useState("idle")
-  const [tileUrlMessage, setTileUrlMessage] = useState("")
-  const [sharing, setSharing] = useState(false)
-  const [sharedLink, setSharedLink] = useState(null)
-  const [copied, setCopied] = useState(false)
   const [reopening, setReopening] = useState(false)
   const [reopenMessage, setReopenMessage] = useState("")
   const reopenInputRef = useRef(null)
@@ -202,13 +186,6 @@ export default function ExportProjectModal({
     activeBaseLayer && !activeBaseLayer.is_default && activeBaseLayer.id !== "world_map"
   )
 
-  const tileUrlTemplate = isCustomBaseLayerSelected
-    ? getArcGISBaseLayerTileUrlTemplate(activeBaseLayer.id)
-    : ""
-  const sourceTileUrlTemplate = isCustomBaseLayerSelected
-    ? (activeBaseLayer.tile_url || activeBaseLayer.rendering_source?.tile_url || "")
-    : ""
-
   const handleDownloadBaseLayer = async (resume = false) => {
     if (downloadingBaseLayer) return
     if (!isCustomBaseLayerSelected) {
@@ -312,73 +289,6 @@ export default function ExportProjectModal({
     baseLayerAbortRef.current?.abort()
   }
 
-  const handleCopyTileUrl = () => {
-    if (!tileUrlTemplate) return
-    navigator.clipboard?.writeText(tileUrlTemplate)
-    setTileUrlCopied(true)
-    window.setTimeout(() => setTileUrlCopied(false), 2000)
-  }
-
-  const handleCopySourceTileUrl = () => {
-    if (!sourceTileUrlTemplate) return
-    navigator.clipboard?.writeText(sourceTileUrlTemplate)
-    setSourceUrlCopied(true)
-    window.setTimeout(() => setSourceUrlCopied(false), 2000)
-  }
-
-  const handleTestTileUrl = async () => {
-    if (testingTileUrl || !isCustomBaseLayerSelected) return
-    setTestingTileUrl(true)
-    setTileUrlStatus("testing")
-    setTileUrlMessage("")
-    try {
-      const ext = Array.isArray(activeBaseLayer.extent) && activeBaseLayer.extent.length === 4 ? activeBaseLayer.extent.map(Number) : [-180, -85, 180, 85]
-      const cLon = (ext[0] + ext[2]) / 2
-      const cLat = (ext[1] + ext[3]) / 2
-      const testZ = validBaseZooms ? Math.max(parsedBaseMinZ, Math.min(parsedBaseMaxZ, 12)) : 12
-      const [testX, testY] = lonLatToTileXYZ(cLon, cLat, testZ)
-      const res = await testArcGISBaseLayerService(activeBaseLayer.id, { z: testZ, y: testY, x: testX })
-      setTileUrlStatus("ready")
-      setTileUrlMessage(
-        `Ready • Metadata OK • Sample tile ${testZ}/${testY}/${testX} (${res.tileBytes.toLocaleString()} bytes, cache ${res.cacheStatus || "MISS"})`
-      )
-    } catch (err) {
-      setTileUrlStatus("error")
-      setTileUrlMessage(
-        err?.response?.data?.error?.message || err?.message || "Tile URL service check failed."
-      )
-    } finally {
-      setTestingTileUrl(false)
-    }
-  }
-
-  const handleShareMap = async () => {
-    if (sharing) return
-    setSharing(true)
-    setExportError("")
-    try {
-      const res = await publishSharedMap({
-        workspace_id: workspaceId || primaryDatasetId,
-        dataset_id: primaryDatasetId,
-        name: projectName,
-        layer_order: layerOrder,
-      })
-      setSharedLink(res)
-    } catch (err) {
-      setExportError(
-        err?.response?.data?.error?.message || "Failed to create shareable map link."
-      )
-    } finally {
-      setSharing(false)
-    }
-  }
-
-  const handleRevokeShare = async () => {
-    if (!sharedLink?.id) return
-    await deleteSharedMap(sharedLink.id).catch(() => undefined)
-    setSharedLink(null)
-  }
-
   const handleReopenPackage = async (event) => {
     const file = event.target.files?.[0]
     event.target.value = ""
@@ -449,21 +359,26 @@ export default function ExportProjectModal({
             </div>
           )}
 
-          {/* Export Custom Local Tiles ZIP */}
+          {/* Export Custom Local Tiles ZIP (Vector & Raster Layers) */}
           <div className="p-4 rounded-[10px] border border-neutral-200 dark:border-[#2e2e2e] bg-neutral-50/70 dark:bg-[#202020] space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <FolderArchive className="size-4 text-amber-500 shrink-0" />
-                <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
-                  Custom Local Tiles ZIP
-                </h3>
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400 block">
+                    For Vector &amp; Raster Layers
+                  </span>
+                  <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
+                    Custom Local Tiles ZIP
+                  </h3>
+                </div>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
                 custom_local_tiles
               </span>
             </div>
             <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Exports root-level 256×256 EPSG:3857 PNG XYZ tiles (<span className="font-mono">{"{z}/{x}/{y}.png"}</span>) with <span className="font-mono">metadata.json</span>, <span className="font-mono">tilemapresource.xml</span>, <span className="font-mono">leaflet.html</span>, and <span className="font-mono">index.html</span>.
+              Exports your active <strong>Vector &amp; Raster layers</strong> (excluding the base layer) as root-level 256×256 EPSG:3857 PNG XYZ tiles (<span className="font-mono">{"{z}/{x}/{y}.png"}</span>) with <span className="font-mono">metadata.json</span>, <span className="font-mono">tilemapresource.xml</span>, <span className="font-mono">leaflet.html</span>, and <span className="font-mono">index.html</span>.
             </p>
 
             <div className="grid grid-cols-2 gap-3">
@@ -554,12 +469,17 @@ export default function ExportProjectModal({
 
           {/* A. Download Local Tiles (Custom Base Layer ZIP) */}
           <div className="p-4 rounded-[10px] border border-neutral-200 dark:border-[#2e2e2e] bg-neutral-50/70 dark:bg-[#202020] space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Layers className="size-4 text-[#3ecf8e] shrink-0" />
-                <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
-                  Download Local Tiles
-                </h3>
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#24b47e] dark:text-[#3ecf8e] block">
+                    For Base Layer
+                  </span>
+                  <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
+                    Download Base Layer Tiles
+                  </h3>
+                </div>
               </div>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#3ecf8e]/10 text-[#24b47e] dark:text-[#3ecf8e] border border-[#3ecf8e]/25">
                 {baseLayerFormat === "xtramapcache"
@@ -876,197 +796,6 @@ export default function ExportProjectModal({
                 </button>
               ) : null}
             </div>
-          </div>
-
-          {/* B. Export as Tile URL (ArcGIS REST MapServer) */}
-          <div className="p-4 rounded-[10px] border border-neutral-200 dark:border-[#2e2e2e] bg-neutral-50/70 dark:bg-[#202020] space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Globe className="size-4 text-sky-500 shrink-0" />
-                <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
-                  Export as Tile URL
-                </h3>
-              </div>
-              <span
-                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                  tileUrlStatus === "ready"
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-                    : tileUrlStatus === "error"
-                      ? "bg-red-500/15 text-red-600 dark:text-red-400"
-                      : tileUrlStatus === "testing"
-                        ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
-                        : "bg-neutral-200 dark:bg-[#2a2a2a] text-neutral-600 dark:text-neutral-300"
-                }`}
-              >
-                {tileUrlStatus === "ready"
-                  ? "Service Ready"
-                  : tileUrlStatus === "error"
-                    ? "Service Error"
-                    : tileUrlStatus === "testing"
-                      ? "Testing…"
-                      : "ArcGIS REST"}
-              </span>
-            </div>
-
-            {isCustomBaseLayerSelected ? (
-              <>
-                <div className="rounded-[8px] border border-neutral-200 dark:border-[#2e2e2e] bg-white dark:bg-[#151515] p-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
-                  <div>
-                    <span className="text-[10px] uppercase text-neutral-400 block">Base Layer</span>
-                    <span className="font-semibold text-neutral-900 dark:text-white truncate block">
-                      {activeBaseLayer.name}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase text-neutral-400 block">CRS / Zoom</span>
-                    <span className="font-mono font-semibold text-neutral-800 dark:text-neutral-200">
-                      {activeBaseLayer.source_crs || "EPSG:3857"} &bull; {baseLayerMinZoom}–{baseLayerMaxZoom}
-                    </span>
-                  </div>
-                  <div className="col-span-2">
-                    <span className="text-[10px] uppercase text-neutral-400 block">Geographic Extent</span>
-                    <span className="font-mono text-[10px] text-neutral-700 dark:text-neutral-300">
-                      {formatExtentSummary(activeBaseLayer.extent)}
-                    </span>
-                  </div>
-                </div>
-
-                {sourceTileUrlTemplate && (
-                  <div className="space-y-1">
-                    <span className="text-[10px] uppercase text-neutral-400 block">
-                      Source WMTS / XYZ Tile URL Template
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        readOnly
-                        value={sourceTileUrlTemplate}
-                        className="flex-1 px-2.5 py-1.5 rounded bg-white dark:bg-[#151515] border border-neutral-300 dark:border-[#333] text-[11px] font-mono text-neutral-800 dark:text-neutral-200"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleCopySourceTileUrl}
-                        className="px-2.5 py-1.5 rounded bg-neutral-800 hover:bg-neutral-700 text-white text-xs flex items-center gap-1 cursor-pointer shrink-0"
-                      >
-                        {sourceUrlCopied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
-                        <span>{sourceUrlCopied ? "Copied" : "Copy URL"}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-1">
-                  <span className="text-[10px] uppercase text-neutral-400 block">
-                    ArcGIS REST Tile URL Template ({"{0}=Z, {2}=Y, {1}=X"})
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={tileUrlTemplate}
-                      className="flex-1 px-2.5 py-1.5 rounded bg-white dark:bg-[#151515] border border-neutral-300 dark:border-[#333] text-[11px] font-mono text-neutral-800 dark:text-neutral-200"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCopyTileUrl}
-                      className="px-2.5 py-1.5 rounded bg-neutral-800 hover:bg-neutral-700 text-white text-xs flex items-center gap-1 cursor-pointer shrink-0"
-                    >
-                      {tileUrlCopied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
-                      <span>{tileUrlCopied ? "Copied" : "Copy URL"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={testingTileUrl}
-                      onClick={handleTestTileUrl}
-                      className="px-2.5 py-1.5 rounded bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 shrink-0"
-                    >
-                      {testingTileUrl && <Loader2 className="size-3.5 animate-spin" />}
-                      <span>Test URL</span>
-                    </button>
-                  </div>
-                </div>
-
-                {tileUrlMessage && (
-                  <div
-                    className={`text-[11px] px-2.5 py-1.5 rounded border ${
-                      tileUrlStatus === "error"
-                        ? "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
-                        : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                    }`}
-                  >
-                    {tileUrlMessage}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="p-2.5 rounded-[8px] border border-dashed border-neutral-300 dark:border-[#333] text-[11px] text-neutral-500 dark:text-neutral-400">
-                Select a custom base layer to generate its ArcGIS REST MapServer Tile URL.
-              </div>
-            )}
-          </div>
-
-          {/* Shareable Public Read-Only Link */}
-          <div className="p-4 rounded-[10px] border border-neutral-200 dark:border-[#2e2e2e] bg-neutral-50/70 dark:bg-[#202020] space-y-3">
-            <div className="flex items-center gap-2">
-              <Share2 className="size-4 text-emerald-500 shrink-0" />
-              <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
-                Share Map (Public Read-Only Link)
-              </h3>
-            </div>
-            <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Creates a read-only shareable map link that anyone can open online or offline without logging in.
-            </p>
-            {sharedLink ? (
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={sharedLink.share_url || sharedLink.share_path || ""}
-                    className="flex-1 px-2.5 py-1.5 rounded bg-white dark:bg-[#151515] border border-neutral-300 dark:border-[#333] text-[11px] font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(sharedLink.share_url || sharedLink.share_path || "")
-                      setCopied(true)
-                      setTimeout(() => setCopied(false), 2000)
-                    }}
-                    className="px-2.5 py-1.5 rounded bg-neutral-800 text-white text-xs flex items-center gap-1 cursor-pointer"
-                  >
-                    {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
-                    <span>{copied ? "Copied" : "Copy"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleRevokeShare}
-                    title="Remove shared map"
-                    className="px-2 py-1.5 rounded bg-red-600/15 hover:bg-red-600/25 text-red-500 text-xs cursor-pointer"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={sharing || !hasContent}
-                onClick={handleShareMap}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-[6px] text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
-              >
-                {sharing ? (
-                  <>
-                    <Loader2 className="size-3.5 animate-spin" />
-                    <span>Publishing Share Link…</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="size-3.5" />
-                    <span>Share Map</span>
-                  </>
-                )}
-              </button>
-            )}
           </div>
         </div>
 

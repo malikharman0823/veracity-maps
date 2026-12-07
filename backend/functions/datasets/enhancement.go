@@ -302,6 +302,14 @@ func (h *Handler) ServeTile(w http.ResponseWriter, r *http.Request, datasetID, z
 		return
 	}
 
+	datasetDir := h.datasetService.StorageManager().GetDatasetDir(sessionID, dataset.ID)
+	if !fileExists(datasetDir) && dataset.StoragePath != "" {
+		datasetDir = filepath.Dir(dataset.StoragePath)
+	}
+	xyzCacheDir := filepath.Join(datasetDir, "tiles_xyz")
+	xyzInfo, xyzErr := os.Stat(xyzCacheDir)
+	hasXYZCacheDir := xyzErr == nil && xyzInfo.IsDir()
+
 	mbtilesPath := ""
 	if dataset.TilePath != "" && fileExists(dataset.TilePath) {
 		mbtilesPath = dataset.TilePath
@@ -309,23 +317,17 @@ func (h *Handler) ServeTile(w http.ResponseWriter, r *http.Request, datasetID, z
 		mbtilesPath = dataset.StoragePath
 	} else {
 		// Also check exports/project.mbtiles or staged mbtiles if available
-		exportDir := filepath.Join(h.datasetService.StorageManager().GetDatasetDir(sessionID, dataset.ID), "exports")
+		exportDir := filepath.Join(datasetDir, "exports")
 		cand1 := filepath.Join(exportDir, "project.mbtiles")
 		if fileExists(cand1) && gis.HasSQLiteHeader(cand1) {
 			mbtilesPath = cand1
 		}
 	}
-	if mbtilesPath == "" && dataset.GeoreferenceStatus == "completed" {
+	if mbtilesPath == "" && !hasXYZCacheDir && dataset.GeoreferenceStatus == "completed" {
 		if _, genPath, genErr := h.datasetService.GenerateDatasetMBTiles(sessionID, dataset.ID, ""); genErr == nil && fileExists(genPath) {
 			mbtilesPath = genPath
 		}
 	}
-
-	datasetDir := h.datasetService.StorageManager().GetDatasetDir(sessionID, dataset.ID)
-	if !fileExists(datasetDir) && dataset.StoragePath != "" {
-		datasetDir = filepath.Dir(dataset.StoragePath)
-	}
-	xyzCacheDir := filepath.Join(datasetDir, "tiles_xyz")
 
 	// 1. Direct loose XYZ tile check on disk (from Custom Local Tiles or tile cache)
 	exts := []string{".png", ".jpg", ".jpeg", ".pbf", ".mvt"}
@@ -380,6 +382,12 @@ func (h *Handler) ServeTile(w http.ResponseWriter, r *http.Request, datasetID, z
 			_, _ = w.Write(b)
 			return
 		}
+	}
+
+	if info, statErr := os.Stat(xyzCacheDir); statErr == nil && info.IsDir() && (mbtilesPath == "" || mbtilesPath == xyzCacheDir || !fileExists(mbtilesPath)) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
 
 	if mbtilesPath == "" || !fileExists(mbtilesPath) {

@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { UploadCloud, FileArchive } from "lucide-react"
 
-export const ACCEPTED_FORMATS = ".png,.jpg,.jpeg,.tif,.tiff,.pdf,.dxf,.dwg,.svf,.gpkg,.shp,.geojson,.json,.kml,.osm,.mbtiles,.zip,image/png,image/jpeg,image/tiff,application/pdf,application/zip,application/geo+json,application/vnd.mapbox-vector-tile"
+export const ACCEPTED_FORMATS = ".png,.jpg,.jpeg,.tif,.tiff,.pdf,.dxf,.dwg,.svf,.gpkg,.shp,.geojson,.json,.kml,.osm,.mbtiles,.zip,.xtramapcache,.mtmap,image/png,image/jpeg,image/tiff,application/pdf,application/zip,application/geo+json,application/vnd.mapbox-vector-tile"
 
 export default function UploadBox({ disabled, onSelect }) {
   const inputRef = useRef(null)

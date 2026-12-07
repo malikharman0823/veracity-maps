@@ -70,7 +70,7 @@ func requestUserID(r *http.Request) string {
 	if user := GetUser(r); user != nil {
 		return user.ID
 	}
-	return ""
+	return "standalone"
 }
 
 func (rt *Router) routeStandalone(w http.ResponseWriter, r *http.Request, path string) bool {

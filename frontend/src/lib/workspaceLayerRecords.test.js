@@ -1,6 +1,7 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
+  classifyWorkspaceEntryKind,
   normalizeRasterAttributeLayer,
   isRasterAttributeLayer,
   resolveLayerRecordFilterValue,
@@ -58,6 +59,33 @@ describe("workspaceLayerRecords helpers", () => {
       { value: "lyr_vec1", label: "abc (Vector)", kind: "vector" },
       { value: "lyr_rst1", label: "Raster Calculator Output (Raster)", kind: "raster" },
       { value: "ds_plan", label: "images.png (Raster)", kind: "raster" },
+    ])
+  })
+
+  it("classifies vector and raster workspace members by file format and import origin", () => {
+    assert.equal(classifyWorkspaceEntryKind({ dataset_id: "ds_1", name: "delhi.gpkg" }), "vector")
+    assert.equal(
+      classifyWorkspaceEntryKind({ dataset_id: "ds_2", name: "roads", dataset: { source_format: "geojson" } }),
+      "vector"
+    )
+    assert.equal(
+      classifyWorkspaceEntryKind({ dataset_id: "ds_3", name: "plan.pdf", import_source: "vector" }),
+      "vector"
+    )
+    assert.equal(
+      classifyWorkspaceEntryKind({ dataset_id: "ds_4", name: "campus.tif", dataset: { source_format: "tiff" } }),
+      "raster"
+    )
+    const opts = buildWorkspaceLayerFilterOptions(
+      [{ layer_id: "lyr_ulb", dataset_id: "ds_1", layer_name: "ulb_boundaries", layer_type: "vector" }],
+      [
+        { dataset_id: "ds_1", name: "delhi.gpkg" },
+        { dataset_id: "ds_4", name: "campus.tif" },
+      ]
+    )
+    assert.deepEqual(opts, [
+      { value: "lyr_ulb", label: "ulb_boundaries (Vector)", kind: "vector" },
+      { value: "ds_4", label: "campus.tif (Raster)", kind: "raster" },
     ])
   })
 

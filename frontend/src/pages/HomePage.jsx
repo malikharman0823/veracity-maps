@@ -31,9 +31,6 @@ import {
   FolderOpen,
   Archive,
   Loader2,
-  Sliders,
-  Globe2,
-  FileCheck2,
   MapPinned,
   Database,
   X,
@@ -279,76 +276,23 @@ export default function HomePage() {
           )}
 
           {/* Main Upload Area */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left Column: Dropzone & Upload Box (7 Cols) */}
-            <div className="lg:col-span-7 flex flex-col gap-6">
-              {state === "idle" ? (
-                <UploadBox disabled={false} onSelect={selectFile} />
-              ) : (
-                <UploadStatus
-                  state={state}
-                  file={file}
-                  progress={progress}
-                  result={result}
-                  error={error}
-                  onRemove={removeFile}
-                  onReplace={() => replacementInputRef.current?.click()}
-                  onUpload={upload}
-                  onRetry={() => setState(file ? "selected" : "idle")}
-                  onOpen={continueAfterUpload}
-                />
-              )}
-            </div>
-
-            {/* Right Column: Ingestion Parameters (5 Cols) */}
-            <div className="lg:col-span-5 flex flex-col gap-4">
-              <div className="border border-neutral-200 dark:border-[#2e2e2e] rounded-[12px] bg-white dark:bg-[#202020] p-6 space-y-5 shadow-xs">
-                <div className="flex items-center justify-between pb-3 border-b border-neutral-200 dark:border-[#2e2e2e]">
-                  <div className="flex items-center gap-2">
-                    <Sliders className="size-4 text-[#24b47e] dark:text-[#3ecf8e]" />
-                    <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                      Ingestion Parameters
-                    </h3>
-                  </div>
-                  <span className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 px-2 py-0.5 rounded-[4px] bg-neutral-100 dark:bg-[#171717] border border-neutral-200 dark:border-[#2e2e2e]">
-                    Auto
-                  </span>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-xs font-medium text-neutral-800 dark:text-neutral-200 flex items-center justify-between">
-                    <span className="flex items-center gap-1.5">
-                      <Globe2 className="size-3.5 text-neutral-400" />
-                      Georeference detection
-                    </span>
-                    <span className="text-[10px] text-[#24b47e] dark:text-[#3ecf8e] font-mono font-semibold uppercase">
-                      Automatic
-                    </span>
-                  </label>
-                  <div className="w-full bg-neutral-50 dark:bg-[#171717] border border-neutral-200 dark:border-[#2e2e2e] rounded-[6px] py-2 px-3 text-xs text-neutral-900 dark:text-white font-mono flex items-center justify-between">
-                    <span>Raster metadata + sidecars</span>
-                    <FileCheck2 className="size-3.5 text-[#3ecf8e]" />
-                  </div>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Georeferenced rasters open directly on the map. Raw rasters allow point-based georeferencing.
-                  </p>
-                </div>
-
-                <div className="pt-2 border-t border-neutral-200 dark:border-[#2e2e2e] space-y-3">
-                  <div className="flex items-start justify-between gap-3 p-3 rounded-[8px] bg-neutral-50 dark:bg-[#171717] border border-neutral-200 dark:border-[#2e2e2e]">
-                    <div className="space-y-0.5">
-                      <div className="text-xs font-semibold text-neutral-900 dark:text-white">
-                        Auto-Tiling Pipeline
-                      </div>
-                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                        Rasters are automatically processed and converted into Slippy tiles.
-                      </p>
-                    </div>
-                    <span className="size-2 rounded-full bg-[#3ecf8e] mt-1 shrink-0"></span>
-                  </div>
-                </div>
-              </div>
-            </div>
+          <div className="flex flex-col gap-6">
+            {state === "idle" ? (
+              <UploadBox disabled={false} onSelect={selectFile} />
+            ) : (
+              <UploadStatus
+                state={state}
+                file={file}
+                progress={progress}
+                result={result}
+                error={error}
+                onRemove={removeFile}
+                onReplace={() => replacementInputRef.current?.click()}
+                onUpload={upload}
+                onRetry={() => setState(file ? "selected" : "idle")}
+                onOpen={continueAfterUpload}
+              />
+            )}
           </div>
 
           {/* Active Datasets in this Session (if any exist) */}

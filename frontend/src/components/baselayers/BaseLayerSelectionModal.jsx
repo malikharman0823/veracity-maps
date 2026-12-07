@@ -394,8 +394,8 @@ export default function BaseLayerSelectionModal({
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
                 {mode === "upload"
-                  ? `Upload a georeferenced map file (GeoTIFF, MBTiles, GeoPackage, GeoJSON, ZIP, or PNG/JPG) to use as the base layer for ${workspaceName}.`
-                  : `Choose the geographic reference map for ${workspaceName}.`}
+                  ? "Import an .xtramapcache ZIP, tile ZIP, GeoTIFF, MBTiles, or GeoPackage."
+                  : `Choose a base layer for ${workspaceName}.`}
               </p>
             </div>
           </div>
@@ -601,7 +601,7 @@ export default function BaseLayerSelectionModal({
                         : "Drop your map file here, or browse to upload"}
                     </div>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 mb-4 max-w-md mx-auto">
-                      Supports GeoTIFF (.tif/.tiff), MBTiles (.mbtiles), GeoPackage (.gpkg), GeoJSON (.geojson), Shapefile (.zip), and PNG/JPG images.
+                      Supports .xtramapcache / XYZ tile ZIP (.zip), GeoTIFF (.tif/.tiff), MBTiles (.mbtiles), GeoPackage (.gpkg), and GeoJSON.
                     </p>
                     <label className="inline-flex items-center gap-2 px-4 py-2 rounded-[7px] bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-bold cursor-pointer shadow-xs">
                       <Upload className="w-3.5 h-3.5" />
@@ -609,7 +609,7 @@ export default function BaseLayerSelectionModal({
                       <input
                         type="file"
                         className="hidden"
-                        accept=".tif,.tiff,.mbtiles,.gpkg,.geojson,.json,.zip,.png,.jpg,.jpeg"
+                        accept=".tif,.tiff,.mbtiles,.gpkg,.geojson,.json,.zip,.xtramapcache,.mtmap,.png,.jpg,.jpeg"
                         disabled={uploading}
                         onChange={(e) => {
                           const f = e.target.files?.[0]
@@ -709,33 +709,18 @@ export default function BaseLayerSelectionModal({
 
                 {uploadSourceTab !== "wms" && (
                   <>
-                    {/* Name & Description */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                          Base Layer Name *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={registerName}
-                          onChange={(e) => setRegisterName(e.target.value)}
-                          placeholder="e.g., Delhi Base Map"
-                          className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                          Description (optional)
-                        </label>
-                        <input
-                          type="text"
-                          value={registerDesc}
-                          onChange={(e) => setRegisterDesc(e.target.value)}
-                          placeholder="e.g., Municipal boundary & road survey"
-                          className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
-                        />
-                      </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                        Base Layer Name *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={registerName}
+                        onChange={(e) => setRegisterName(e.target.value)}
+                        placeholder="e.g., Delhi Base Map"
+                        className="w-full px-3 py-2 rounded-[6px] text-xs bg-white dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-900 dark:text-white focus:outline-none focus:border-[#3ecf8e]"
+                      />
                     </div>
 
                     {registerError && (
@@ -747,13 +732,10 @@ export default function BaseLayerSelectionModal({
                 )}
               </div>
 
-              {/* Right column live preview of uploaded file */}
+              {/* Right column: compact image preview */}
               <div>
                 <div className="rounded-[10px] border border-neutral-200 dark:border-[#2e2e2e] bg-neutral-50 dark:bg-[#14161a] overflow-hidden">
-                  <div className="px-3.5 py-2 border-b border-neutral-200 dark:border-[#2a2d34] text-[11px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-                    Uploaded File Preview
-                  </div>
-                  <div className="h-44 bg-[#101216] flex items-center justify-center overflow-hidden p-2">
+                  <div className="h-52 bg-[#101216] flex items-center justify-center overflow-hidden p-2">
                     {inspectedDataset ? (
                       <img
                         src={datasetSourceImageUrl(inspectedDataset.id)}
@@ -766,39 +748,9 @@ export default function BaseLayerSelectionModal({
                     ) : (
                       <div className="text-center text-neutral-500 px-4">
                         <Upload className="w-7 h-7 mx-auto mb-1.5 opacity-50" />
-                        <div className="text-[11px]">Upload or select a map file to preview it here</div>
+                        <div className="text-[11px]">Upload or select a map file</div>
                       </div>
                     )}
-                  </div>
-                  <div className="p-3 text-[11px] space-y-1.5">
-                    <div className="flex justify-between gap-2">
-                      <span className="text-neutral-400">File</span>
-                      <span className="font-semibold text-neutral-900 dark:text-white truncate">
-                        {inspectedDataset?.filename || "None selected"}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-neutral-400">Detected CRS</span>
-                      <span className="font-mono text-neutral-800 dark:text-neutral-200">
-                        {inspectedCRS || "Unassigned"}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-neutral-400">Status</span>
-                      <span
-                        className={
-                          isInspectedGeoreferenced
-                            ? "text-emerald-500 font-semibold"
-                            : "text-amber-500 font-semibold"
-                        }
-                      >
-                        {inspectedDataset
-                          ? isInspectedGeoreferenced
-                            ? "Ready for Map"
-                            : "Needs Georeferencing"
-                          : "Waiting for file"}
-                      </span>
-                    </div>
                   </div>
                 </div>
               </div>
@@ -811,11 +763,11 @@ export default function BaseLayerSelectionModal({
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Left 2 columns: Options 1 & 2 */}
               <div className="lg:col-span-2 space-y-5">
-                {/* Option 1: Built-in Basemap Providers */}
+                {/* Built-in Basemap Providers */}
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-[11px] font-bold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-                      Option 1 — Base Map Providers
+                      Providers
                     </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -836,11 +788,11 @@ export default function BaseLayerSelectionModal({
                   </div>
                 </div>
 
-                {/* Option 2: My Custom Base Layers */}
+                {/* Custom Base Layers */}
                 <div>
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
                     <span className="text-[11px] font-bold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-                      Option 2 — My Custom Base Layers ({customLayers.length})
+                      Custom Base Layers ({customLayers.length})
                     </span>
                     <div className="flex items-center gap-2">
                       <div className="relative">
@@ -907,14 +859,7 @@ export default function BaseLayerSelectionModal({
               ← Back to Saved Base Layers
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => setMode("upload")}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:text-[#3ecf8e] cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Upload Map File as Base Layer
-            </button>
+            <div />
           )}
 
           <div className="flex items-center gap-2.5">

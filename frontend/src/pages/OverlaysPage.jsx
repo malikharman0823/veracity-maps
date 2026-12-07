@@ -21,11 +21,13 @@ import AttributeTablePanel from "../components/gis/AttributeTablePanel"
 import MapLibreGISController from "../components/gis/MapLibreGISController"
 import StyleEditorPanel from "../components/gis/StyleEditorPanel"
 import WorkspaceNavigation from "../components/workspace/WorkspaceNavigation"
+import { Button } from "@/components/ui/button"
+import { ArrowLeft } from "lucide-react"
 
 const ProcessingToolbox = lazy(() => import("../components/workspace/DockedProcessingToolbox"))
 const OVERLAY_EXTENSIONS = [".geojson", ".gpkg", ".kml"]
 const EMPTY_COLLECTION = { workspace_id: "", layers: [], files: [] }
-const CONTROL = "rounded border border-neutral-300 px-2 py-1 text-xs font-medium hover:bg-neutral-100 disabled:opacity-40 dark:border-neutral-700 dark:hover:bg-neutral-800"
+const INPUT_CONTROL = "h-7 rounded-md border border-neutral-300 bg-white px-2 text-xs dark:border-[#2e2e2e] dark:bg-[#171717]"
 
 function fitBounds(map, bounds) {
   if (!map || bounds?.length !== 4 || !bounds.every(Number.isFinite)) return
@@ -226,26 +228,84 @@ export default function OverlaysPage() {
   }
 
   const position = collection.layers.indexOf(activeLayer)
+  const allOnMap = collection.layers.length > 0 && collection.layers.every((l) => l.metadata?.overlay_workspace_only === false)
+
+  const applyAllToMap = (targetAdded) => {
+    const targets = collection.layers.filter((l) => (l.metadata?.overlay_workspace_only === false) !== targetAdded)
+    if (targets.length === 0) return
+    perform(async () => {
+      for (const layer of targets) {
+        await setOverlayMapMembership(layer.layer_id, targetAdded)
+      }
+      await refresh()
+      notify(
+        targetAdded
+          ? `Applied all ${targets.length} layer(s) to Map Workspace.`
+          : `Removed all ${targets.length} layer(s) from Map Workspace.`
+      )
+    }, targetAdded ? "Unable to apply all layers to the map." : "Unable to remove all layers from the map.")
+  }
 
   return (
     <div className="flex min-h-dvh flex-col bg-neutral-100 text-neutral-900 lg:h-dvh lg:overflow-hidden dark:bg-neutral-950 dark:text-neutral-100">
       <WorkspaceNavigation />
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-neutral-300 bg-white px-3 py-2 dark:border-neutral-700 dark:bg-neutral-900">
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-300 bg-white px-3 py-2 dark:border-[#2e2e2e] dark:bg-[#1f1f1f]">
         <h1 className="mr-auto text-base font-semibold">GIS Overlays</h1>
-        <button type="button" className={CONTROL} aria-expanded={tableOpen && Boolean(activeLayer)} disabled={!activeLayer} onClick={() => setTableOpen((open) => !open)}>Attributes</button>
-        <button type="button" className={CONTROL} aria-expanded={panel === "style"} disabled={!activeLayer} onClick={() => setPanel(panel === "style" ? null : "style")}>Style</button>
-        <button type="button" className={CONTROL} aria-expanded={panel === "analysis"} disabled={!activeLayer} onClick={() => {
-          setAnalysisOpened(true)
-          setPanel(panel === "analysis" ? null : "analysis")
-        }}>Vector Analysis</button>
-        <button type="button" className={CONTROL} disabled={working} onClick={clear}>Clear Workspace</button>
+        <Button asChild variant="default" size="sm" className="bg-[#3ecf8e] text-[#141414] hover:bg-[#24b47e]">
+          <Link to="/workspace">
+            <ArrowLeft className="size-3.5" />
+            <span>Main Workspace</span>
+          </Link>
+        </Button>
+        <Button
+          type="button"
+          variant={tableOpen && Boolean(activeLayer) ? "secondary" : "outline"}
+          size="sm"
+          aria-expanded={tableOpen && Boolean(activeLayer)}
+          disabled={!activeLayer}
+          onClick={() => setTableOpen((open) => !open)}
+        >
+          Attributes
+        </Button>
+        <Button
+          type="button"
+          variant={panel === "style" ? "secondary" : "outline"}
+          size="sm"
+          aria-expanded={panel === "style"}
+          disabled={!activeLayer}
+          onClick={() => setPanel(panel === "style" ? null : "style")}
+        >
+          Style
+        </Button>
+        <Button
+          type="button"
+          variant={panel === "analysis" ? "secondary" : "outline"}
+          size="sm"
+          aria-expanded={panel === "analysis"}
+          disabled={!activeLayer}
+          onClick={() => {
+            setAnalysisOpened(true)
+            setPanel(panel === "analysis" ? null : "analysis")
+          }}
+        >
+          Vector Analysis
+        </Button>
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={working}
+          onClick={clear}
+        >
+          Clear Workspace
+        </Button>
       </header>
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <aside aria-label="Overlay files and layers" className="order-2 space-y-4 border-neutral-300 bg-white p-3 lg:order-0 lg:w-64 lg:shrink-0 lg:overflow-y-auto lg:border-r dark:border-neutral-700 dark:bg-neutral-900">
           <section aria-labelledby="overlay-files">
             <div className="flex items-center justify-between gap-2">
               <h2 id="overlay-files" className="text-sm font-semibold">Files</h2>
-              <Link to="/imports" className="text-xs text-emerald-700 hover:underline dark:text-emerald-300">All imports</Link>
+              <Link to="/import" className="text-xs text-emerald-700 hover:underline dark:text-emerald-300">All imports</Link>
             </div>
             <label className="mt-2 grid gap-1 text-xs font-medium">
               Import overlay
@@ -259,18 +319,32 @@ export default function OverlaysPage() {
               </div>
             )}
             {status && <p role={status.error ? "alert" : "status"} className={`mt-2 break-words text-xs ${status.error ? "text-red-600 dark:text-red-300" : "text-emerald-700 dark:text-emerald-300"}`}>{status.message}</p>}
-            {!working && !collection.workspace_id && <button type="button" className={`mt-2 ${CONTROL}`} onClick={loadWorkspace}>Retry loading overlays</button>}
+            {!working && !collection.workspace_id && <Button type="button" variant="outline" size="xs" className="mt-2" onClick={loadWorkspace}>Retry loading overlays</Button>}
             <ul className="mt-2 space-y-1">
               {collection.files.map((file) => (
-                <li key={file.id} className="flex items-start justify-between gap-2 text-xs">
+                <li key={file.id} className="flex items-center justify-between gap-2 text-xs">
                   <span className="min-w-0 break-all">{file.filename}</span>
-                  <button type="button" className={CONTROL} aria-label={`Remove file ${file.filename}`} disabled={working} onClick={() => removeFile(file)}>Remove</button>
+                  <Button type="button" variant="outline" size="xs" aria-label={`Remove file ${file.filename}`} disabled={working} onClick={() => removeFile(file)}>Remove</Button>
                 </li>
               ))}
             </ul>
           </section>
           <section aria-labelledby="overlay-layers">
-            <h2 id="overlay-layers" className="text-sm font-semibold">Layers <span className="text-neutral-500">({collection.layers.length})</span></h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="overlay-layers" className="text-sm font-semibold">Layers <span className="text-neutral-500">({collection.layers.length})</span></h2>
+              {collection.layers.length > 0 && (
+                <Button
+                  type="button"
+                  variant={allOnMap ? "outline" : "default"}
+                  size="xs"
+                  className={!allOnMap ? "bg-[#3ecf8e] text-[#141414] hover:bg-[#24b47e]" : ""}
+                  disabled={working}
+                  onClick={() => applyAllToMap(!allOnMap)}
+                >
+                  {allOnMap ? "Remove All from Map" : "Apply All to Map"}
+                </Button>
+              )}
+            </div>
             {!working && collection.layers.length === 0 && <p className="mt-2 text-xs text-neutral-500 dark:text-neutral-400">Import a file to start editing.</p>}
             <ul className="mt-2 grid gap-1">
               {collection.layers.map((layer) => (
@@ -291,9 +365,9 @@ export default function OverlaysPage() {
                 if (name && name !== activeLayer.layer_name) updateLayer(() => updateGISLayer(layerId, { layer_name: name }))
               }}>
                 <label className="grid min-w-0 flex-1 gap-1 text-xs">Layer name
-                  <input key={activeLayer.layer_name} name="name" defaultValue={activeLayer.layer_name} required className={`w-full ${CONTROL}`} />
+                  <input key={activeLayer.layer_name} name="name" defaultValue={activeLayer.layer_name} required className={`w-full ${INPUT_CONTROL}`} />
                 </label>
-                <button type="submit" disabled={working} className={CONTROL}>Rename</button>
+                <Button type="submit" variant="outline" size="sm" disabled={working}>Rename</Button>
               </form>
               <label className="flex items-center gap-2 text-xs">
                 <input type="checkbox" checked={activeLayer.is_visible} disabled={working} onChange={(event) => {
@@ -309,18 +383,18 @@ export default function OverlaysPage() {
                 updateLayer(() => updateGISLayerOpacity(layerId, opacity / 100))
               }}>
                 <label className="grid min-w-0 flex-1 gap-1 text-xs">Opacity (%)
-                  <input key={activeLayer.opacity} type="number" name="opacity" min="0" max="100" defaultValue={Math.round(activeLayer.opacity * 100)} required className={`w-full ${CONTROL}`} />
+                  <input key={activeLayer.opacity} type="number" name="opacity" min="0" max="100" defaultValue={Math.round(activeLayer.opacity * 100)} required className={`w-full ${INPUT_CONTROL}`} />
                 </label>
-                <button type="submit" disabled={working} className={CONTROL}>Apply</button>
+                <Button type="submit" variant="outline" size="sm" disabled={working}>Apply</Button>
               </form>
-              <div className="flex flex-wrap gap-1">
-                <button type="button" className={CONTROL} disabled={working || position <= 0} onClick={() => moveLayer(-1)}>Move up</button>
-                <button type="button" className={CONTROL} disabled={working || position === collection.layers.length - 1} onClick={() => moveLayer(1)}>Move down</button>
-                <button type="button" className={CONTROL} disabled={activeLayer.bounds?.length !== 4} onClick={() => setFitTarget(activeLayer)}>Zoom to layer</button>
+              <div className="flex flex-wrap gap-1.5">
+                <Button type="button" variant="outline" size="xs" disabled={working || position <= 0} onClick={() => moveLayer(-1)}>Move up</Button>
+                <Button type="button" variant="outline" size="xs" disabled={working || position === collection.layers.length - 1} onClick={() => moveLayer(1)}>Move down</Button>
+                <Button type="button" variant="outline" size="xs" disabled={activeLayer.bounds?.length !== 4} onClick={() => setFitTarget(activeLayer)}>Zoom to layer</Button>
               </div>
-              <div className="flex flex-wrap gap-1">
-                <button type="button" className={`${CONTROL} font-semibold text-emerald-800 dark:text-emerald-300`} disabled={working} onClick={() => updateLayer(() => setOverlayMapMembership(layerId, !added))}>{added ? "Remove from Map" : "Add to Map"}</button>
-                <button type="button" className={`${CONTROL} text-red-700 dark:text-red-300`} disabled={working} onClick={removeLayer}>Delete layer</button>
+              <div className="flex flex-wrap gap-1.5">
+                <Button type="button" variant={added ? "outline" : "default"} size="xs" className={!added ? "bg-[#3ecf8e] text-[#141414] hover:bg-[#24b47e]" : ""} disabled={working} onClick={() => updateLayer(() => setOverlayMapMembership(layerId, !added))}>{added ? "Remove from Map" : "Add to Map"}</Button>
+                <Button type="button" variant="destructive" size="xs" disabled={working} onClick={removeLayer}>Delete layer</Button>
               </div>
             </section>
           )}
@@ -337,7 +411,7 @@ export default function OverlaysPage() {
                   </dl>
                 </>
               )}
-              <button type="button" className={`justify-self-start ${CONTROL}`} onClick={() => setSelection([])}>Clear selection</button>
+              <Button type="button" variant="outline" size="xs" className="justify-self-start" onClick={() => setSelection([])}>Clear selection</Button>
             </section>
           )}
         </aside>

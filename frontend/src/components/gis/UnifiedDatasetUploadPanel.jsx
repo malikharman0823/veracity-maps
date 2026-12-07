@@ -28,8 +28,9 @@ import {
 } from "../../api"
 import BaseLayerCard from "../baselayers/BaseLayerCard"
 import BaseLayerPreview from "../baselayers/BaseLayerPreview"
+import { classifyWorkspaceEntryKind } from "../../lib/workspaceLayerRecords"
 
-const RASTER_ACCEPT = ".tif,.tiff,.png,.jpg,.jpeg,.pdf,.mbtiles"
+const RASTER_ACCEPT = ".tif,.tiff,.png,.jpg,.jpeg,.pdf,.mbtiles,.zip,.xtramapcache,.mtmap"
 
 function errorText(err, fallback) {
   const res = readableApiError(err, fallback)
@@ -89,7 +90,7 @@ export default function UnifiedDatasetUploadPanel({
         }
         setDefaultWorldMap(worldMap)
         setCustomBaseLayers(libRes?.base_layers || [])
-        setExistingFiles(filesRes || [])
+        setExistingFiles((filesRes || []).filter((f) => classifyWorkspaceEntryKind(f) !== "vector"))
 
         const saved = wsBlRes?.workspace_base_layer
         if (saved?.has_saved_selection && saved?.base_layer_type === "custom" && saved?.base_layer && !saved.previous_unavailable) {
@@ -106,9 +107,10 @@ export default function UnifiedDatasetUploadPanel({
     }
   }, [workspaceId])
 
-  const attachRasterDataset = async (dsId, fallbackName) => {
+  const attachRasterDataset = async (dsId, fallbackName, preloadedDataset = null) => {
     try {
-      const ds = await getDataset(dsId)
+      const ds = (await getDataset(dsId).catch(() => null)) || preloadedDataset
+      if (!ds) throw new Error(`Dataset "${fallbackName}" not found.`)
       const meta = ds?.extracted_metadata || {}
       const isGeoref = Boolean(
         ds?.georeference_status === "completed" ||
@@ -121,7 +123,7 @@ export default function UnifiedDatasetUploadPanel({
           ...prev,
           {
             datasetId: dsId,
-            filename: ds?.filename || fallbackName,
+            filename: ds?.filename || ds?.original_filename || fallbackName,
             width: Number(meta.width) || 0,
             height: Number(meta.height) || 0,
             crs: meta.crs || ds?.map_layer?.bounds_crs || "",
@@ -145,7 +147,7 @@ export default function UnifiedDatasetUploadPanel({
         const uploaded = await uploadDataset(file)
         const dsId = uploaded?.id || uploaded?.dataset_id
         if (dsId) {
-          await attachRasterDataset(dsId, file.name)
+          await attachRasterDataset(dsId, file.name, uploaded)
         }
       } catch (err) {
         setRasterError(errorText(err, `Failed uploading "${file.name}".`))
@@ -301,14 +303,14 @@ export default function UnifiedDatasetUploadPanel({
                     const dsId = e.target.value
                     if (!dsId) return
                     const found = existingFiles.find((f) => f.id === dsId)
-                    attachRasterDataset(dsId, found?.original_filename || dsId)
+                    attachRasterDataset(dsId, found?.filename || found?.original_filename || dsId, found)
                   }}
                   className="px-2.5 py-1.5 rounded-[6px] text-xs bg-neutral-100 dark:bg-[#14161a] border border-neutral-200 dark:border-[#2e323a] text-neutral-700 dark:text-neutral-200 max-w-[200px]"
                 >
                   <option value="">Select Existing Raster…</option>
                   {existingFiles.map((f) => (
                     <option key={f.id} value={f.id}>
-                      {f.original_filename}
+                      {f.filename || f.original_filename || f.id}
                     </option>
                   ))}
                 </select>

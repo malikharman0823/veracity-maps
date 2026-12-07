@@ -3,7 +3,7 @@ export function safeWorkspaceReturn(value, datasetId) {
   if (!value || typeof value !== "string") return fallback
   if (value.startsWith("//") || value.includes("://")) return fallback
   const pathname = value.split(/[?#]/, 1)[0]
-  if (pathname === "/" || pathname === "/workspace" || /^\/datasets\/[^/]+\/workspace\/?$/.test(pathname)) {
+  if (pathname === "/workspace" || pathname.startsWith("/workspace/") || /^\/datasets\/[^/]+\/workspace\/?$/.test(pathname)) {
     return value
   }
   return fallback

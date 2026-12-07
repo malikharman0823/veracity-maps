@@ -701,6 +701,31 @@ func (h *Handler) buildEnrichedManifest(sessionID string, project *models.MapPro
 		}
 		ensureDatasetMapLayer(ds)
 		memberCopy["dataset"] = ds
+		var fmtToken string
+		if ds.ExtractedMetadata != nil {
+			if sf, ok := ds.ExtractedMetadata["source_format"].(string); ok && sf != "" {
+				fmtToken = sf
+			} else if f, ok := ds.ExtractedMetadata["format"].(string); ok && f != "" {
+				fmtToken = f
+			}
+		}
+		if fmtToken != "" {
+			memberCopy["source_format"] = fmtToken
+		}
+		if _, hasLayerType := memberCopy["layer_type"]; !hasLayerType {
+			ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(ds.Filename), "."))
+			fmtLower := strings.ToLower(strings.TrimSpace(fmtToken))
+			isOverlay := ds.ExtractedMetadata != nil && ds.ExtractedMetadata["overlay_workspace"] == true
+			switch {
+			case isOverlay,
+				fmtLower == "gpkg", fmtLower == "geopackage", fmtLower == "shp", fmtLower == "shapefile",
+				fmtLower == "geojson", fmtLower == "kml", fmtLower == "osm", fmtLower == "dxf", fmtLower == "dwg",
+				ext == "gpkg", ext == "shp", ext == "geojson", ext == "kml", ext == "osm", ext == "dxf", ext == "dwg":
+				memberCopy["layer_type"] = "vector"
+			default:
+				memberCopy["layer_type"] = "raster"
+			}
+		}
 		memberCopy["georeference_status"] = ds.GeoreferenceStatus
 		memberCopy["is_georeferenced"] = ds.GeoreferenceStatus == "completed" || ds.MapLayer != nil
 		if memberCopy["bounds"] == nil && ds.ExtractedMetadata != nil {

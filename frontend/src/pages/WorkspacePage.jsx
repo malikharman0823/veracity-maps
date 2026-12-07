@@ -1175,7 +1175,7 @@ export default function WorkspacePage() {
           {configurationError?.message || workspace.error?.message || "Workspace not found in current session"}
         </strong>
         <Link
-          to="/imports"
+          to="/import"
           className="px-4 py-2 bg-[#3ecf8e] hover:bg-[#24b47e] text-[#171717] text-xs font-semibold rounded-[6px]"
         >
           Open Imports
@@ -1216,7 +1216,7 @@ export default function WorkspacePage() {
           if (confirmDiscard()) setReopenModalOpen(true)
         }}
         onCloseWorkspace={() => {
-          if (confirmDiscard()) navigate("/imports")
+          if (confirmDiscard()) navigate("/")
         }}
         onClearWorkspace={async () => {
           if (clearingWorkspaceRef.current) return

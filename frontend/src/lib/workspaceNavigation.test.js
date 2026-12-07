@@ -10,10 +10,10 @@ test("accepts a local dataset workspace return", () => {
   )
 })
 
-test("accepts the standalone editor with its view query", () => {
+test("accepts the standalone workspace with its view query", () => {
   assert.equal(
-    safeWorkspaceReturn("/?view=map", "ds_1"),
-    "/?view=map",
+    safeWorkspaceReturn("/workspace?view=map", "ds_1"),
+    "/workspace?view=map",
   )
 })
 

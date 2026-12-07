@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"mime/multipart"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/malikharman0823/veracity-maps/config"
@@ -44,18 +47,36 @@ var (
 )
 
 type DatasetService struct {
-	cfg        *config.Config
-	repo       *repository.SessionRepository
-	storage    *storage.StorageManager
-	gisService *GISService
+	cfg          *config.Config
+	repo         *repository.SessionRepository
+	storage      *storage.StorageManager
+	gisService   *GISService
+	tileGenMu    sync.Mutex
+	tileGenLocks map[string]*sync.Mutex
 }
 
 func NewDatasetService(cfg *config.Config, repo *repository.SessionRepository, sm *storage.StorageManager) *DatasetService {
 	return &DatasetService{
-		cfg:     cfg,
-		repo:    repo,
-		storage: sm,
+		cfg:          cfg,
+		repo:         repo,
+		storage:      sm,
+		tileGenLocks: make(map[string]*sync.Mutex),
 	}
+}
+
+func (s *DatasetService) acquireDatasetTileLock(datasetID string) func() {
+	s.tileGenMu.Lock()
+	if s.tileGenLocks == nil {
+		s.tileGenLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := s.tileGenLocks[datasetID]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.tileGenLocks[datasetID] = mu
+	}
+	s.tileGenMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // SetGISService connects GISService so reopening a Viewscape ZIP registers restored vector tile layers.
@@ -84,8 +105,8 @@ func (s *DatasetService) handleUpload(sessionID string, fileHeader *multipart.Fi
 	}
 
 	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
-	if ext != ".zip" && ext != ".mbtiles" && ext != ".pdf" && ext != ".dxf" && SupportedRasterExtensions[ext] == "" && SupportedVectorExtensions[ext] == "" {
-		return nil, fmt.Errorf("INVALID_FILE_TYPE: Unsupported file format '%s'. Supported formats are PNG, JPEG, TIFF, PDF, DXF, GPKG, SHP, GeoJSON, KML, OSM, MBTiles, and ZIP", ext)
+	if ext != ".zip" && ext != ".xtramapcache" && ext != ".mtmap" && ext != ".mbtiles" && ext != ".pdf" && ext != ".dxf" && SupportedRasterExtensions[ext] == "" && SupportedVectorExtensions[ext] == "" {
+		return nil, fmt.Errorf("INVALID_FILE_TYPE: Unsupported file format '%s'. Supported formats are PNG, JPEG, TIFF, PDF, DXF, GPKG, SHP, GeoJSON, KML, OSM, MBTiles, XtraMapCache, and ZIP", ext)
 	}
 
 	if fileHeader.Size == 0 {
@@ -134,7 +155,7 @@ func (s *DatasetService) handleUpload(sessionID string, fileHeader *multipart.Fi
 	switch ext {
 	case ".mbtiles":
 		return s.ReopenMBTilesFromPath(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash)
-	case ".zip":
+	case ".zip", ".mtmap":
 		isProj, zErr := isProjectArchiveZip(destPath)
 		if zErr != nil {
 			_ = storage.SafeRemoveAll(datasetDir)
@@ -144,6 +165,8 @@ func (s *DatasetService) handleUpload(sessionID string, fileHeader *multipart.Fi
 			return s.ReopenProjectZipFromPath(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash)
 		}
 		return s.handleZipDataset(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash)
+	case ".xtramapcache":
+		return s.handleXtraMapCacheUpload(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash)
 	case ".dxf":
 		return s.ConvertCadDxfToDataset(sessionID, datasetID, datasetDir, destPath, fileHeader.Filename, size, fileHash)
 	case ".gpkg", ".shp", ".geojson", ".json", ".kml", ".osm":
@@ -437,12 +460,6 @@ func (s *DatasetService) handleRawRasterDataset(sessionID, datasetID, datasetDir
 }
 
 func (s *DatasetService) handleZipDataset(sessionID, datasetID, datasetDir, zipPath, filename string, size int64, fileHash string) (*models.Dataset, error) {
-	extractDir := filepath.Join(datasetDir, "extracted")
-	if err := os.MkdirAll(extractDir, 0755); err != nil {
-		_ = storage.SafeRemoveAll(datasetDir)
-		return nil, fmt.Errorf("STORAGE_ERROR: Failed creating extraction folder: %w", err)
-	}
-
 	zipReader, err := zip.OpenReader(zipPath)
 	if err != nil {
 		_ = storage.SafeRemoveAll(datasetDir)
@@ -450,9 +467,23 @@ func (s *DatasetService) handleZipDataset(sessionID, datasetID, datasetDir, zipP
 	}
 	defer zipReader.Close()
 
+	if isTileArchiveZip(zipReader.File) {
+		if len(zipReader.File) > 100000 {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("INVALID_ZIP: Tile archive contains too many entries (max 100000)")
+		}
+		return s.importTileArchiveFromZip(sessionID, datasetID, datasetDir, zipReader.File, filename, size, fileHash)
+	}
+
 	if len(zipReader.File) > 1000 {
 		_ = storage.SafeRemoveAll(datasetDir)
 		return nil, fmt.Errorf("INVALID_ZIP: ZIP contains too many entries (max 1000)")
+	}
+
+	extractDir := filepath.Join(datasetDir, "extracted")
+	if err := os.MkdirAll(extractDir, 0755); err != nil {
+		_ = storage.SafeRemoveAll(datasetDir)
+		return nil, fmt.Errorf("STORAGE_ERROR: Failed creating extraction folder: %w", err)
 	}
 
 	var primaryRaster string
@@ -599,8 +630,18 @@ func (s *DatasetService) handleZipDataset(sessionID, datasetID, datasetDir, zipP
 	}
 
 	if primaryRaster == "" {
+		sample := make([]string, 0, 5)
+		for _, f := range zipReader.File {
+			if !f.FileInfo().IsDir() {
+				sample = append(sample, f.Name)
+				if len(sample) >= 5 {
+					break
+				}
+			}
+		}
+		log.Printf("[ZIP DEBUG] NO_SUPPORTED_RASTER for %s (entries=%d, sample=%v)", filename, len(zipReader.File), sample)
 		_ = storage.SafeRemoveAll(datasetDir)
-		return nil, fmt.Errorf("NO_SUPPORTED_RASTER: The ZIP archive does not contain a supported PNG, JPEG, or TIFF image")
+		return nil, fmt.Errorf("NO_SUPPORTED_RASTER: The ZIP archive does not contain a supported PNG, JPEG, or TIFF image (sample entries: %v)", sample)
 	}
 
 	type manifestInfo struct {
@@ -2842,27 +2883,401 @@ func isIconAsset(filename string, width, height int, isGeoreferenced bool) bool 
 
 // isTilePath returns true if a zip path represents an XYZ map tile (e.g. 15/123/456.png).
 func isTilePath(relPath string) bool {
+	_, _, _, _, ok := parseXYZTileZipPath(relPath)
+	return ok
+}
+
+func parseXYZTileZipPath(relPath string) (z, x, y int, ext string, ok bool) {
 	clean := filepath.ToSlash(relPath)
 	parts := strings.Split(clean, "/")
-	if len(parts) >= 3 {
-		// Last part is y.ext, middle is x, previous is z
-		yPart := strings.TrimSuffix(parts[len(parts)-1], filepath.Ext(parts[len(parts)-1]))
-		xPart := parts[len(parts)-2]
-		zPart := parts[len(parts)-3]
-		isDigits := func(s string) bool {
-			if s == "" {
-				return false
-			}
-			for _, r := range s {
-				if r < '0' || r > '9' {
-					return false
-				}
-			}
-			return true
+	if len(parts) < 3 {
+		return 0, 0, 0, "", false
+	}
+	filePart := parts[len(parts)-1]
+	ext = strings.ToLower(filepath.Ext(filePart))
+	switch ext {
+	case ".png", ".jpg", ".jpeg", ".webp", ".xtramapcache", ".pbf", ".mvt":
+	default:
+		return 0, 0, 0, "", false
+	}
+	yStr := strings.TrimSuffix(filePart, ext)
+	xStr := parts[len(parts)-2]
+	zStr := parts[len(parts)-3]
+	zv, errZ := strconv.Atoi(zStr)
+	xv, errX := strconv.Atoi(xStr)
+	yv, errY := strconv.Atoi(yStr)
+	if errZ != nil || errX != nil || errY != nil || zv < 0 || zv > 24 || xv < 0 || yv < 0 {
+		return 0, 0, 0, "", false
+	}
+	return zv, xv, yv, ext, true
+}
+
+func parseXtraMapTileZipPath(relPath string) (z, x, y int, ok bool) {
+	base := filepath.Base(filepath.ToSlash(relPath))
+	ext := strings.ToLower(filepath.Ext(base))
+	if ext != ".xtramapcache" && ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp" {
+		return 0, 0, 0, false
+	}
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	parts := strings.Split(stem, "_")
+	if len(parts) < 3 {
+		parts = strings.Split(stem, "-")
+	}
+	if len(parts) < 3 {
+		return 0, 0, 0, false
+	}
+	xv, errX := strconv.Atoi(parts[len(parts)-3])
+	yv, errY := strconv.Atoi(parts[len(parts)-2])
+	zv, errZ := strconv.Atoi(parts[len(parts)-1])
+	if errX != nil || errY != nil || errZ != nil || zv < 0 || zv > 24 || xv < 0 || yv < 0 {
+		return 0, 0, 0, false
+	}
+	maxTile := 1 << zv
+	if xv >= maxTile || yv >= maxTile {
+		return 0, 0, 0, false
+	}
+	return zv, xv, yv, true
+}
+
+func isTileArchiveZip(files []*zip.File) bool {
+	tileCount := 0
+	for _, f := range files {
+		if f.FileInfo().IsDir() {
+			continue
 		}
-		if isDigits(zPart) && isDigits(xPart) && isDigits(yPart) {
-			return true
+		clean := filepath.ToSlash(f.Name)
+		base := strings.ToLower(filepath.Base(clean))
+		if strings.Contains(clean, "__MACOSX") || strings.HasPrefix(base, "._") || base == ".ds_store" {
+			continue
+		}
+		if _, _, _, ok := parseXtraMapTileZipPath(clean); ok {
+			tileCount++
+			continue
+		}
+		if _, _, _, _, ok := parseXYZTileZipPath(clean); ok {
+			tileCount++
+			continue
+		}
+		if base == "dxcache.map" || base == "metadata.json" || base == "tilemapresource.xml" {
+			continue
+		}
+		// Any standalone shapefile/GeoTIFF/non-tile raster means it's a normal dataset archive
+		ext := strings.ToLower(filepath.Ext(base))
+		if ext == ".shp" || ext == ".tif" || ext == ".tiff" || ext == ".gpkg" || ext == ".geojson" {
+			return false
 		}
 	}
-	return false
+	return tileCount > 0
+}
+
+func tileXToLon(x, z int) float64 {
+	n := math.Pow(2, float64(z))
+	return (float64(x)/n)*360.0 - 180.0
+}
+
+func tileYToLat(y, z int) float64 {
+	n := math.Pow(2, float64(z))
+	latRad := math.Atan(math.Sinh(math.Pi * (1.0 - 2.0*float64(y)/n)))
+	return latRad * 180.0 / math.Pi
+}
+
+func (s *DatasetService) importTileArchiveFromZip(sessionID, datasetID, datasetDir string, files []*zip.File, filename string, size int64, fileHash string) (*models.Dataset, error) {
+	tilesDir := filepath.Join(datasetDir, "tiles_xyz")
+	if err := os.MkdirAll(tilesDir, 0755); err != nil {
+		_ = storage.SafeRemoveAll(datasetDir)
+		return nil, fmt.Errorf("STORAGE_ERROR: Failed creating tiles folder: %w", err)
+	}
+
+	var totalExtracted int64
+	minZoom, maxZoom := 99, -1
+	west, south, east, north := 180.0, 90.0, -180.0, -90.0
+	tileCount := 0
+	isXtraMap := false
+	isVectorPBF := false
+	previewSrc := ""
+	previewZoom := 999
+
+	var metadataBytes []byte
+	for _, f := range files {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		cleanEntry := filepath.ToSlash(f.Name)
+		base := strings.ToLower(filepath.Base(cleanEntry))
+		if strings.Contains(cleanEntry, "__MACOSX") || strings.HasPrefix(base, "._") || base == ".ds_store" {
+			continue
+		}
+		// Validate against ZIP-slip on every entry
+		if _, err := s.storage.SafePath(datasetDir, f.Name); err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("ZIP_SLIP_ATTACK: Unsafe entry '%s' in zip: %w", f.Name, err)
+		}
+
+		if base == "metadata.json" && metadataBytes == nil {
+			if rc, err := f.Open(); err == nil {
+				metadataBytes, _ = io.ReadAll(io.LimitReader(rc, 2*1024*1024))
+				_ = rc.Close()
+			}
+			continue
+		}
+
+		var z, x, y int
+		var outExt string
+		if zx, xx, yx, ok := parseXtraMapTileZipPath(cleanEntry); ok {
+			z, x, y, outExt = zx, xx, yx, ".png"
+			isXtraMap = true
+		} else if zx, xx, yx, extx, ok := parseXYZTileZipPath(cleanEntry); ok {
+			if extx == ".xtramapcache" {
+				extx = ".png"
+				isXtraMap = true
+			}
+			z, x, y, outExt = zx, xx, yx, extx
+		} else {
+			continue
+		}
+
+		destTile := filepath.Join(tilesDir, strconv.Itoa(z), strconv.Itoa(x), strconv.Itoa(y)+outExt)
+		if err := os.MkdirAll(filepath.Dir(destTile), 0755); err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("STORAGE_ERROR: Failed creating tile directory: %w", err)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("CORRUPT_ZIP: Failed reading tile '%s': %w", f.Name, err)
+		}
+		outFile, err := os.OpenFile(destTile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+		if err != nil {
+			_ = rc.Close()
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("STORAGE_ERROR: Failed writing tile '%s': %w", destTile, err)
+		}
+		written, err := io.Copy(outFile, io.LimitReader(rc, 50*1024*1024))
+		_ = outFile.Close()
+		_ = rc.Close()
+		if err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("STORAGE_ERROR: Failed copying tile '%s': %w", f.Name, err)
+		}
+		totalExtracted += written
+		if totalExtracted > 500*1024*1024 {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("ZIP_BOMB: Extracted tile archive exceeds 500MB safety threshold")
+		}
+
+		if z < minZoom {
+			minZoom = z
+		}
+		if z > maxZoom {
+			maxZoom = z
+		}
+		w := tileXToLon(x, z)
+		e := tileXToLon(x+1, z)
+		n := tileYToLat(y, z)
+		so := tileYToLat(y+1, z)
+		if w < west {
+			west = w
+		}
+		if e > east {
+			east = e
+		}
+		if so < south {
+			south = so
+		}
+		if n > north {
+			north = n
+		}
+		if outExt == ".pbf" || outExt == ".mvt" {
+			isVectorPBF = true
+		} else if z < previewZoom {
+			previewZoom = z
+			previewSrc = destTile
+		}
+		tileCount++
+	}
+
+	if tileCount == 0 || west >= east || south >= north {
+		_ = storage.SafeRemoveAll(datasetDir)
+		return nil, fmt.Errorf("NO_SUPPORTED_RASTER: No valid map tiles found in archive")
+	}
+
+	if previewSrc != "" {
+		if data, err := os.ReadFile(previewSrc); err == nil {
+			_ = os.WriteFile(filepath.Join(datasetDir, "preview.png"), data, 0644)
+		}
+	}
+
+	sourceFormat := "xyz_tiles"
+	tileExt := ".png"
+	layerType := "raster"
+	if isVectorPBF {
+		sourceFormat = "vector_tiles"
+		tileExt = ".pbf"
+		layerType = "vector"
+	} else if isXtraMap {
+		sourceFormat = xtraMapCacheFormatName
+	}
+
+	storagePath := filepath.Join(datasetDir, "preview.png")
+	if isVectorPBF {
+		storagePath = tilesDir
+	}
+
+	if len(metadataBytes) > 0 {
+		var metaDoc struct {
+			Bounds  []float64 `json:"bounds"`
+			MinZoom *int      `json:"min_zoom"`
+			MaxZoom *int      `json:"max_zoom"`
+		}
+		if json.Unmarshal(metadataBytes, &metaDoc) == nil {
+			if len(metaDoc.Bounds) == 4 && metaDoc.Bounds[0] < metaDoc.Bounds[2] && metaDoc.Bounds[1] < metaDoc.Bounds[3] {
+				west, south, east, north = metaDoc.Bounds[0], metaDoc.Bounds[1], metaDoc.Bounds[2], metaDoc.Bounds[3]
+			}
+			if metaDoc.MinZoom != nil && *metaDoc.MinZoom >= 0 && *metaDoc.MinZoom <= 24 {
+				minZoom = *metaDoc.MinZoom
+			}
+			if metaDoc.MaxZoom != nil && *metaDoc.MaxZoom >= minZoom && *metaDoc.MaxZoom <= 24 {
+				maxZoom = *metaDoc.MaxZoom
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	boundsArr := []float64{west, south, east, north}
+	ds := &models.Dataset{
+		ID:                 datasetID,
+		SessionID:          sessionID,
+		Filename:           filename,
+		FileSize:           size,
+		ContentType:        "application/zip",
+		FileHash:           fileHash,
+		StoragePath:        storagePath,
+		GeoreferenceStatus: "completed",
+		TileStatus:         "completed",
+		TilePath:           tilesDir,
+		ExtractedMetadata: map[string]interface{}{
+			"format":           sourceFormat,
+			"source_format":    sourceFormat,
+			"document_type":    "tile_archive",
+			"tile_format":      strings.TrimPrefix(tileExt, "."),
+			"crs":              "EPSG:4326",
+			"is_georeferenced": true,
+			"min_zoom":         minZoom,
+			"max_zoom":         maxZoom,
+			"tile_count":       tileCount,
+			"wgs84_bounds":     boundsArr,
+			"bounds": map[string]float64{
+				"min_x": west,
+				"min_y": south,
+				"max_x": east,
+				"max_y": north,
+			},
+		},
+		MapLayer: map[string]interface{}{
+			"type":              layerType,
+			"tile_url_template": fmt.Sprintf("/datasets/%s/tiles/{z}/{x}/{y}%s", datasetID, tileExt),
+			"bounds":            boundsArr,
+			"bounds_crs":        "EPSG:4326",
+			"tile_min_zoom":     minZoom,
+			"tile_max_zoom":     maxZoom,
+			"tile_size":         256,
+			"source_crs":        "EPSG:4326",
+		},
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := s.repo.InsertDataset(sessionID, ds); err != nil {
+		_ = storage.SafeRemoveAll(datasetDir)
+		return nil, fmt.Errorf("STORAGE_ERROR: Failed saving tile archive dataset: %w", err)
+	}
+	return ds, nil
+}
+
+func (s *DatasetService) handleXtraMapCacheUpload(sessionID, datasetID, datasetDir, destPath, filename string, size int64, fileHash string) (*models.Dataset, error) {
+	// Inspect header magic bytes to route ZIP-wrapped or SQLite-backed .xtramapcache files
+	if hdr, err := os.ReadFile(destPath); err == nil {
+		if len(hdr) >= 4 && hdr[0] == 'P' && hdr[1] == 'K' && hdr[2] == 0x03 && hdr[3] == 0x04 {
+			return s.handleZipDataset(sessionID, datasetID, datasetDir, destPath, filename, size, fileHash)
+		}
+		if len(hdr) >= 16 && string(hdr[:16]) == "SQLite format 3\x00" {
+			return s.ReopenMBTilesFromPath(sessionID, datasetID, datasetDir, destPath, filename, size, fileHash)
+		}
+	}
+
+	// Single tile file (<prefix>_<x>_<y>_<z>.xtramapcache)
+	if z, x, y, ok := parseXtraMapTileZipPath(filename); ok {
+		data, err := os.ReadFile(destPath)
+		if err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("STORAGE_ERROR: Failed reading xtramapcache tile: %w", err)
+		}
+		tilesDir := filepath.Join(datasetDir, "tiles_xyz")
+		destTile := filepath.Join(tilesDir, strconv.Itoa(z), strconv.Itoa(x), strconv.Itoa(y)+".png")
+		if err := os.MkdirAll(filepath.Dir(destTile), 0755); err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("STORAGE_ERROR: Failed creating tiles directory: %w", err)
+		}
+		if err := os.WriteFile(destTile, data, 0644); err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("STORAGE_ERROR: Failed writing tile: %w", err)
+		}
+		previewPath := filepath.Join(datasetDir, "preview.png")
+		_ = os.WriteFile(previewPath, data, 0644)
+
+		west := tileXToLon(x, z)
+		east := tileXToLon(x+1, z)
+		north := tileYToLat(y, z)
+		south := tileYToLat(y+1, z)
+		boundsArr := []float64{west, south, east, north}
+		now := time.Now().UTC()
+		ds := &models.Dataset{
+			ID:                 datasetID,
+			SessionID:          sessionID,
+			Filename:           filename,
+			FileSize:           size,
+			ContentType:        "application/octet-stream",
+			FileHash:           fileHash,
+			StoragePath:        previewPath,
+			GeoreferenceStatus: "completed",
+			TileStatus:         "completed",
+			TilePath:           tilesDir,
+			ExtractedMetadata: map[string]interface{}{
+				"format":           xtraMapCacheFormatName,
+				"source_format":    xtraMapCacheFormatName,
+				"document_type":    "tile_archive",
+				"crs":              "EPSG:4326",
+				"is_georeferenced": true,
+				"min_zoom":         z,
+				"max_zoom":         z,
+				"tile_count":       1,
+				"wgs84_bounds":     boundsArr,
+				"bounds": map[string]float64{
+					"min_x": west,
+					"min_y": south,
+					"max_x": east,
+					"max_y": north,
+				},
+			},
+			MapLayer: map[string]interface{}{
+				"type":              "raster",
+				"tile_url_template": fmt.Sprintf("/datasets/%s/tiles/{z}/{x}/{y}.png", datasetID),
+				"bounds":            boundsArr,
+				"bounds_crs":        "EPSG:4326",
+				"tile_min_zoom":     z,
+				"tile_max_zoom":     z,
+				"tile_size":         256,
+				"source_crs":        "EPSG:4326",
+			},
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		if err := s.repo.InsertDataset(sessionID, ds); err != nil {
+			_ = storage.SafeRemoveAll(datasetDir)
+			return nil, fmt.Errorf("STORAGE_ERROR: Failed saving xtramapcache tile dataset: %w", err)
+		}
+		return ds, nil
+	}
+
+	// Fallback to raw raster if it is an image payload without coordinates in filename
+	return s.handleRawRasterDataset(sessionID, datasetID, datasetDir, destPath, filename, size, fileHash, "image/png")
 }

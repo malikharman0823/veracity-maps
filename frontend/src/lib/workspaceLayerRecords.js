@@ -3,6 +3,92 @@
  * with AttributeTablePanel and WorkspaceRecordsView.
  */
 
+const VECTOR_FORMAT_TOKENS = new Set([
+  "gpkg",
+  "geopackage",
+  "shp",
+  "shapefile",
+  "geojson",
+  "json",
+  "kml",
+  "kmz",
+  "osm",
+  "dxf",
+  "dwg",
+  "svf",
+  "vector",
+])
+
+const RASTER_FORMAT_TOKENS = new Set([
+  "tif",
+  "tiff",
+  "geotiff",
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "bmp",
+  "mbtiles",
+  "raster",
+])
+
+function extractFileExtension(name) {
+  const match = String(name || "")
+    .trim()
+    .toLowerCase()
+    .match(/\.([a-z0-9]+)$/)
+  return match ? match[1] : ""
+}
+
+/**
+ * Classifies a workspace member or layer entry as "vector" or "raster" based on
+ * where it was imported from (overlay/vector/raster origin) and its file format.
+ */
+export function classifyWorkspaceEntryKind(entry, gisLayers = []) {
+  if (!entry) return "raster"
+  const raw = entry.raw && typeof entry.raw === "object" ? entry.raw : entry
+  const ds = raw.dataset && typeof raw.dataset === "object" ? raw.dataset : null
+  const meta = ds?.extracted_metadata || raw.extracted_metadata || raw.metadata || {}
+
+  const formatToken = String(raw.source_format || ds?.source_format || "").trim().toLowerCase()
+  const ext = extractFileExtension(raw.name || ds?.filename || entry.name || "")
+
+  if (VECTOR_FORMAT_TOKENS.has(formatToken) || VECTOR_FORMAT_TOKENS.has(ext)) {
+    return "vector"
+  }
+  if (RASTER_FORMAT_TOKENS.has(formatToken) || RASTER_FORMAT_TOKENS.has(ext)) {
+    return "raster"
+  }
+
+  const importOrigin = String(
+    raw.import_source || raw.import_way || meta.import_source || meta.import_way || ""
+  )
+    .trim()
+    .toLowerCase()
+  if (importOrigin === "vector" || importOrigin === "overlay" || meta.overlay_workspace === true) {
+    return "vector"
+  }
+  if (importOrigin === "raster") {
+    return "raster"
+  }
+
+  const explicitType = String(raw.layer_type || entry.layer_type || "").trim().toLowerCase()
+  if (explicitType === "vector" || explicitType === "raster") {
+    return explicitType
+  }
+
+  const dsId = String(raw.dataset_id || entry.dataset_id || entry.id || "").trim()
+  if (dsId && Array.isArray(gisLayers) && gisLayers.length > 0) {
+    const matched = gisLayers.filter((l) => String(l?.dataset_id || "").trim() === dsId)
+    if (matched.length > 0) {
+      if (matched.some((l) => String(l.layer_type || "").toLowerCase() === "raster")) return "raster"
+      if (matched.some((l) => String(l.layer_type || "").toLowerCase() === "vector" || !l.layer_type)) return "vector"
+    }
+  }
+
+  return "raster"
+}
+
 function normalizeLayerNameKey(name) {
   return String(name || "")
     .trim()
@@ -89,6 +175,11 @@ export function buildWorkspaceLayerFilterOptions(gisLayers = [], members = []) {
     const name = member.name || member.dataset?.filename || dsId
     const nameKey = normalizeLayerNameKey(name)
     if (!dsId) continue
+    const memberKind = classifyWorkspaceEntryKind(member, gisLayers)
+    if (memberKind === "vector") {
+      // Vector datasets are represented by their GIS vector layers in gisLayers
+      continue
+    }
     if (seenValues.has(dsId) || seenDatasetIds.has(dsId) || (nameKey && seenRasterNames.has(nameKey))) {
       continue
     }

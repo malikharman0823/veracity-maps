@@ -115,10 +115,10 @@ func LoadConfig() *Config {
 		BasemapTileURL:     getEnv("BASEMAP_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
 		BasemapAttribution: getEnv("BASEMAP_ATTRIBUTION", "© OpenStreetMap contributors"),
 		SatelliteTileURL:   getEnv("MAP_VIEW_SATELLITE_URL", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"),
-		StreetsTileURL:     getEnv("MAP_VIEW_STREETS_URL", "https://basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}.png"),
+		StreetsTileURL:     getEnv("MAP_VIEW_STREETS_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
 		TerrainTileURL:     getEnv("MAP_VIEW_TERRAIN_URL", "https://tile.opentopomap.org/{z}/{x}/{y}.png"),
-		LightTileURL:       getEnv("MAP_VIEW_LIGHT_URL", "https://basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}.png"),
-		DarkTileURL:        getEnv("MAP_VIEW_DARK_URL", "https://basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png"),
+		LightTileURL:       getEnv("MAP_VIEW_LIGHT_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+		DarkTileURL:        getEnv("MAP_VIEW_DARK_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
 	}
 }
 

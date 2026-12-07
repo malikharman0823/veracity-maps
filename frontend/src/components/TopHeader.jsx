@@ -55,7 +55,9 @@ export default function TopHeader({ breadcrumbs = [], actions }) {
         {actions}
         <ThemeToggle />
         <div className="h-4 w-px bg-neutral-200 dark:bg-[#2e2e2e] mx-1 hidden sm:block"></div>
-        <Link to="/" className="text-xs font-medium">Map Workspace</Link>
+        <Link to="/" className="text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white transition-colors">Home</Link>
+        <div className="h-4 w-px bg-neutral-200 dark:bg-[#2e2e2e] mx-1 hidden sm:block"></div>
+        <Link to="/workspace" className="text-xs font-medium">Map Workspace</Link>
       </div>
     </header>
   )

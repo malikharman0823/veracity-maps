@@ -86,24 +86,7 @@ export default function BaseLayerCard({
           <MapIcon className="w-8 h-8 text-neutral-400" />
         )}
 
-        {/* Top badges */}
-        <div className="absolute top-2 left-2 flex items-center gap-1 flex-wrap">
-          {layer.provider && (
-            <span className="px-1.5 py-0.5 rounded bg-[#3ecf8e]/90 text-[10px] font-bold uppercase text-[#171717]">
-              {layer.provider}
-            </span>
-          )}
-          <span className="px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-semibold text-white backdrop-blur-xs">
-            {layer.source_crs || "CRS N/A"}
-          </span>
-          {!isReady && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/90 text-[10px] font-semibold text-black">
-              <AlertTriangle className="w-3 h-3" />
-              {layer.status}
-            </span>
-          )}
-        </div>
-
+        {/* Top selection checkmark */}
         {selected && (
           <div className="absolute top-2 right-2 w-6 h-6 rounded-full bg-[#3ecf8e] text-[#171717] flex items-center justify-center shadow">
             <Check className="w-3.5 h-3.5 stroke-[3]" />
@@ -111,34 +94,17 @@ export default function BaseLayerCard({
         )}
       </div>
 
-      {/* Metadata Body */}
+      {/* Body */}
       <div className="p-3 flex-1 flex flex-col justify-between gap-2">
         <div>
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-bold text-neutral-900 dark:text-white truncate" title={layer.name}>
-              {layer.name}
-            </h4>
-            <span className="shrink-0 text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-[#2a2a2a] text-neutral-600 dark:text-neutral-300">
-              {isDefault ? "Default" : (layer.source_type || "raster")}
-            </span>
-          </div>
+          <h4 className="text-xs font-bold text-neutral-900 dark:text-white truncate" title={layer.name}>
+            {layer.name}
+          </h4>
           {layer.description && (
-            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-2 mt-0.5">
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-1 mt-0.5">
               {layer.description}
             </p>
           )}
-        </div>
-
-        <div className="space-y-1 pt-1.5 border-t border-neutral-100 dark:border-[#2a2a2a] text-[10px] text-neutral-500 dark:text-neutral-400">
-          {!isDefault && (layer.dataset_name || layer.dataset_id) && (
-            <div className="truncate">
-              <span className="text-neutral-400">Dataset: </span>
-              <span className="text-neutral-700 dark:text-neutral-200 font-medium">
-                {layer.dataset_name || layer.dataset_id}
-              </span>
-            </div>
-          )}
-          <div className="truncate font-mono text-[10px]">{formatExtentShort(layer.extent)}</div>
         </div>
 
         {showManagementActions && (

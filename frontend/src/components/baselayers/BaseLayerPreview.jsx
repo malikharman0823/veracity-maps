@@ -158,30 +158,8 @@ export default function BaseLayerPreview({ layer, title = "Selected Base Layer P
 
   return (
     <div className="rounded-[10px] border border-neutral-200 dark:border-[#2e2e2e] bg-neutral-50 dark:bg-[#17191d] overflow-hidden flex flex-col">
-      <div className="px-3.5 py-2 border-b border-neutral-200 dark:border-[#2a2d34] flex items-center justify-between">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-          {title}
-        </span>
-        <span
-          className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-            isReady
-              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
-              : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-          }`}
-        >
-          {isLivePreview && liveStatus === "loading" ? (
-            <Loader2 className="w-3 h-3 animate-spin" />
-          ) : isReady ? (
-            <CheckCircle2 className="w-3 h-3" />
-          ) : (
-            <AlertTriangle className="w-3 h-3" />
-          )}
-          {statusLabel}
-        </span>
-      </div>
-
       {/* Visual preview area */}
-      <div className="relative h-44 w-full bg-[#111317] flex items-center justify-center overflow-hidden">
+      <div className="relative h-52 w-full bg-[#111317] flex items-center justify-center overflow-hidden">
         {isDefault ? (
           <div className="w-full h-full bg-gradient-to-br from-[#0d2233] via-[#13384a] to-[#1a4b38] flex flex-col items-center justify-center px-4 text-center">
             <Globe className="w-12 h-12 text-[#3ecf8e] mb-2" />
@@ -225,7 +203,7 @@ export default function BaseLayerPreview({ layer, title = "Selected Base Layer P
         )}
       </div>
 
-      {/* Structured geographic metadata */}
+      {/* Title & description */}
       <div className="p-3.5 space-y-2 text-xs">
         {isLivePreview && displayError && liveStatus !== "loading" && (
           <div className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 flex items-start gap-1.5">
@@ -241,40 +219,6 @@ export default function BaseLayerPreview({ layer, title = "Selected Base Layer P
             </div>
           )}
         </div>
-
-        <dl className="grid grid-cols-2 gap-2 pt-2 border-t border-neutral-200 dark:border-[#2a2d34] text-[11px]">
-          <div>
-            <dt className="text-[10px] uppercase text-neutral-400">Source CRS</dt>
-            <dd className="font-mono font-semibold text-neutral-800 dark:text-neutral-200">
-              {layer.source_crs || "Unassigned"}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[10px] uppercase text-neutral-400">Source Type</dt>
-            <dd className="font-semibold uppercase text-neutral-800 dark:text-neutral-200">
-              {isDefault ? "World Map" : (layer.source_type || "raster")}
-            </dd>
-          </div>
-          {!isDefault && (layer.dataset_name || layer.dataset_id) && (
-            <div className="col-span-2">
-              <dt className="text-[10px] uppercase text-neutral-400">Source Dataset</dt>
-              <dd className="font-medium text-neutral-800 dark:text-neutral-200 truncate">
-                {layer.dataset_name || layer.dataset_id}
-              </dd>
-            </div>
-          )}
-          <div className="col-span-2">
-            <dt className="text-[10px] uppercase text-neutral-400 flex items-center gap-1">
-              <Compass className="w-3 h-3 text-[#3ecf8e]" />
-              Geographic Extent (W, S, E, N)
-            </dt>
-            <dd className="font-mono text-[10px] text-neutral-700 dark:text-neutral-300 mt-0.5 break-all">
-              {ext
-                ? `[${ext.map((v) => v.toFixed(5)).join(", ")}]`
-                : "Not available — georeferencing required"}
-            </dd>
-          </div>
-        </dl>
       </div>
     </div>
   )

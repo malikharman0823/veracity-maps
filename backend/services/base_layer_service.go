@@ -99,10 +99,10 @@ func (s *BaseLayerService) DefaultWorldMap() *models.BaseLayer {
 // ListMapViews returns all configured, legally usable map view styles.
 func (s *BaseLayerService) ListMapViews() []models.MapViewDefinition {
 	satURL := "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
-	streetsURL := "https://basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}.png"
+	streetsURL := "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 	terrainURL := "https://tile.opentopomap.org/{z}/{x}/{y}.png"
-	lightURL := "https://basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}.png"
-	darkURL := "https://basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png"
+	lightURL := "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+	darkURL := "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 
 	if s.cfg != nil {
 		if strings.TrimSpace(s.cfg.SatelliteTileURL) != "" {
@@ -153,15 +153,13 @@ func (s *BaseLayerService) ListMapViews() []models.MapViewDefinition {
 		{
 			Type:           models.MapViewStreets,
 			Name:           "Streets",
-			Description:    "Clean street map with road networks and toggleable street and place labels.",
+			Description:    "Clean street map with road networks and place labels.",
 			TileURL:        streetsURL,
-			LabelsTileURL:  "https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}.png",
-			PlacesTileURL:  "https://basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}.png",
-			Attribution:    "© OpenStreetMap contributors © CARTO",
+			Attribution:    "© OpenStreetMap contributors",
 			MinZoom:        0,
-			MaxZoom:        20,
+			MaxZoom:        19,
 			Available:      strings.TrimSpace(streetsURL) != "",
-			Capabilities:   models.MapViewCapabilities{SupportsLabels: true, SupportsRoads: false, SupportsPlaces: true, SupportsOpacity: true},
+			Capabilities:   models.MapViewCapabilities{SupportsLabels: false, SupportsRoads: false, SupportsPlaces: false, SupportsOpacity: true},
 			PreviewPalette: []string{"#cde5f5", "#f7f5f0", "#f8d47c", "#ffffff"},
 		},
 		{
@@ -181,13 +179,11 @@ func (s *BaseLayerService) ListMapViews() []models.MapViewDefinition {
 			Name:           "Light",
 			Description:    "Minimal light canvas ideal for inspecting user GIS layers and overlays.",
 			TileURL:        lightURL,
-			LabelsTileURL:  "https://basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png",
-			PlacesTileURL:  "https://basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}.png",
-			Attribution:    "© OpenStreetMap contributors © CARTO",
+			Attribution:    "© OpenStreetMap contributors",
 			MinZoom:        0,
-			MaxZoom:        20,
+			MaxZoom:        19,
 			Available:      strings.TrimSpace(lightURL) != "",
-			Capabilities:   models.MapViewCapabilities{SupportsLabels: true, SupportsRoads: false, SupportsPlaces: true, SupportsOpacity: true},
+			Capabilities:   models.MapViewCapabilities{SupportsLabels: false, SupportsRoads: false, SupportsPlaces: false, SupportsOpacity: true},
 			PreviewPalette: []string{"#e6e8eb", "#f5f6f8", "#ffffff", "#cfd4dc"},
 		},
 		{
@@ -195,13 +191,11 @@ func (s *BaseLayerService) ListMapViews() []models.MapViewDefinition {
 			Name:           "Dark",
 			Description:    "Dark technical basemap designed for high-contrast spatial analysis.",
 			TileURL:        darkURL,
-			LabelsTileURL:  "https://basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png",
-			PlacesTileURL:  "https://basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}.png",
-			Attribution:    "© OpenStreetMap contributors © CARTO",
+			Attribution:    "© OpenStreetMap contributors",
 			MinZoom:        0,
-			MaxZoom:        20,
+			MaxZoom:        19,
 			Available:      strings.TrimSpace(darkURL) != "",
-			Capabilities:   models.MapViewCapabilities{SupportsLabels: true, SupportsRoads: false, SupportsPlaces: true, SupportsOpacity: true},
+			Capabilities:   models.MapViewCapabilities{SupportsLabels: false, SupportsRoads: false, SupportsPlaces: false, SupportsOpacity: true},
 			PreviewPalette: []string{"#14171c", "#1f242d", "#2c3442", "#4b5563"},
 		},
 		{

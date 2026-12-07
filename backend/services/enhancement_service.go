@@ -1119,9 +1119,24 @@ func (s *DatasetService) BuildMBTilesLayerSpec(dataset *models.Dataset, opacity 
 // GenerateDatasetMBTiles builds an optimized SQLite 1.3 .mbtiles archive for a georeferenced dataset
 // and populates its fast XYZ tile cache for MapLibre rendering.
 func (s *DatasetService) GenerateDatasetMBTiles(sessionID, datasetID, resampling string) (*gis.MBTilesInspection, string, error) {
+	unlock := s.acquireDatasetTileLock(datasetID)
+	defer unlock()
+
 	dataset, err := s.repo.GetDataset(sessionID, datasetID)
 	if err != nil || dataset == nil {
 		return nil, "", repository.ErrDatasetNotFound
+	}
+	if dataset.TileStatus == "completed" && dataset.TilePath != "" {
+		datasetDir := resolveDatasetDirectory(s.storage, dataset)
+		xyzCacheDir := filepath.Join(datasetDir, "tiles_xyz")
+		if info, statErr := os.Stat(xyzCacheDir); statErr == nil && info.IsDir() {
+			if dataset.ExtractedMetadata != nil && dataset.ExtractedMetadata["document_type"] == "tile_archive" {
+				return &gis.MBTilesInspection{}, "", nil
+			}
+			if fileExists(dataset.TilePath) && resampling == "" {
+				return &gis.MBTilesInspection{}, dataset.TilePath, nil
+			}
+		}
 	}
 	if strings.EqualFold(filepath.Ext(dataset.StoragePath), ".mbtiles") && fileExists(dataset.StoragePath) {
 		datasetDir := resolveDatasetDirectory(s.storage, dataset)

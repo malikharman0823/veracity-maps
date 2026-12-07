@@ -34,7 +34,7 @@ import {
   duplicateGISLayer,
 } from "../../api"
 import LayerRasterToolsPanel from "./LayerRasterToolsPanel"
-import { normalizeRasterAttributeLayer } from "../../lib/workspaceLayerRecords"
+import { classifyWorkspaceEntryKind, normalizeRasterAttributeLayer } from "../../lib/workspaceLayerRecords"
 
 export default function ThreeGroupLayersPanel({
   mapId,
@@ -95,8 +95,11 @@ export default function ThreeGroupLayersPanel({
   )
 
   // Combine workspace raster members and any standalone raster GIS layers without duplicating by dataset_id
+  // Classify each member by import origin and file format so vector files (e.g. .gpkg) never appear under Raster Layer
   const rasterEntries = useMemo(() => {
-    const sortedMembers = [...members].sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
+    const sortedMembers = [...members]
+      .filter((m) => classifyWorkspaceEntryKind(m, gisLayers) !== "vector")
+      .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
     const memberIds = new Set(sortedMembers.map((m) => m.dataset_id))
     const list = sortedMembers.map((m) => ({
       entryKind: "member",

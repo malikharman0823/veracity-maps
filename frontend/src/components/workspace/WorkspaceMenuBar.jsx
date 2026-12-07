@@ -281,7 +281,7 @@ export default function WorkspaceMenuBar({
 
 
           <Link
-            to="/imports"
+            to="/import"
             onClick={(e) => {
               if (onCloseWorkspace) {
                 e.preventDefault()

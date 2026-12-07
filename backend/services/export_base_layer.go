@@ -29,6 +29,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/malikharman0823/veracity-maps/gis"
 	"github.com/malikharman0823/veracity-maps/models"
 	"github.com/malikharman0823/veracity-maps/storage"
 )
@@ -635,6 +636,21 @@ func resolveBaseLayerSources(bl *models.BaseLayer) (includeMappls, includeUjjain
 		}
 		return false, false, wmtsTileURL, nil
 	}
+	// Support custom HTTP(S) XYZ/tile URLs regardless of SourceType label ("xyz", "custom", "raster", etc.).
+	candidateURL := strings.TrimSpace(bl.TileURL)
+	if candidateURL == "" && bl.RenderingSource != nil {
+		for _, k := range []string{"tile_url", "tile_url_template"} {
+			if raw, ok := bl.RenderingSource[k].(string); ok && strings.TrimSpace(raw) != "" {
+				candidateURL = strings.TrimSpace(raw)
+				break
+			}
+		}
+	}
+	lowerURL := strings.ToLower(candidateURL)
+	if strings.HasPrefix(lowerURL, "http://") || strings.HasPrefix(lowerURL, "https://") {
+		return false, false, candidateURL, nil
+	}
+
 	includeMappls = bl.ID == models.BaseLayerIDMappls ||
 		bl.ID == models.BaseLayerIDMapplsUjjainCCTV ||
 		strings.EqualFold(bl.Provider, "mappls") ||
@@ -644,9 +660,143 @@ func resolveBaseLayerSources(bl *models.BaseLayer) (includeMappls, includeUjjain
 		strings.EqualFold(bl.SourceType, "wms")
 
 	if !includeMappls && !includeUjjainWMS {
+		if strings.TrimSpace(bl.DatasetID) != "" {
+			return false, false, "", nil
+		}
 		return false, false, "", fmt.Errorf("%w: base layer source_type %q is not supported for tile export", models.ErrInvalidBaseLayerRequest, bl.SourceType)
 	}
 	return includeMappls, includeUjjainWMS, "", nil
+}
+
+func (s *BaseLayerService) resolveBaseLayerDatasetSource(bl *models.BaseLayer) (xyzDir, mbtilesPath string) {
+	if s == nil || bl == nil || strings.TrimSpace(bl.DatasetID) == "" {
+		return "", ""
+	}
+	ds := s.findDataset(bl.DatasetID)
+	if ds == nil {
+		return "", ""
+	}
+	if tp := strings.TrimSpace(ds.TilePath); tp != "" {
+		if info, err := os.Stat(tp); err == nil {
+			if info.IsDir() {
+				xyzDir = tp
+			} else if strings.HasSuffix(strings.ToLower(tp), ".mbtiles") {
+				mbtilesPath = tp
+			}
+		}
+	}
+	if xyzDir == "" {
+		var cands []string
+		if sp := strings.TrimSpace(ds.StoragePath); sp != "" {
+			cands = append(cands, filepath.Join(filepath.Dir(sp), "tiles_xyz"))
+		}
+		if s.cfg != nil && strings.TrimSpace(s.cfg.SessionStorageDir) != "" && strings.TrimSpace(ds.SessionID) != "" {
+			cands = append(cands, filepath.Join(s.cfg.SessionStorageDir, ds.SessionID, "datasets", ds.ID, "tiles_xyz"))
+		}
+		for _, cand := range cands {
+			if info, err := os.Stat(cand); err == nil && info.IsDir() {
+				xyzDir = cand
+				break
+			}
+		}
+	}
+	if mbtilesPath == "" && strings.HasSuffix(strings.ToLower(strings.TrimSpace(ds.StoragePath)), ".mbtiles") {
+		if info, err := os.Stat(ds.StoragePath); err == nil && !info.IsDir() {
+			mbtilesPath = ds.StoragePath
+		}
+	}
+	return xyzDir, mbtilesPath
+}
+
+func readLocalDatasetTile(xyzDir, mbtilesPath string, z, x, y int) ([]byte, error) {
+	if xyzDir != "" {
+		tilePath := filepath.Join(xyzDir, strconv.Itoa(z), strconv.Itoa(x), fmt.Sprintf("%d.png", y))
+		data, err := os.ReadFile(tilePath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return data, nil
+	}
+	if mbtilesPath != "" {
+		data, _, _, err := gis.ReadMBTilesTile(mbtilesPath, xyzDir, "tms", "png", z, x, y)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("%w: base layer dataset has no XYZ tile cache or MBTiles source for export", models.ErrInvalidBaseLayerRequest)
+}
+
+func xyzRangeForBounds(bounds []float64, z int) (minX, minY, maxX, maxY int) {
+	if len(bounds) != 4 {
+		maxCoord := (1 << uint(z)) - 1
+		return 0, 0, maxCoord, maxCoord
+	}
+	west, south, east, north := bounds[0], bounds[1], bounds[2], bounds[3]
+	if south > north {
+		south, north = north, south
+	}
+	if west > east {
+		maxCoord := (1 << uint(z)) - 1
+		_, yMax := lonLatToTileXYZ(west, south, z)
+		_, yMin := lonLatToTileXYZ(east, north, z)
+		if yMin > yMax {
+			yMin, yMax = yMax, yMin
+		}
+		return 0, yMin, maxCoord, yMax
+	}
+	minX, maxY = lonLatToTileXYZ(west, south, z)
+	maxX, minY = lonLatToTileXYZ(east, north, z)
+	if minX > maxX {
+		minX, maxX = maxX, minX
+	}
+	if minY > maxY {
+		minY, maxY = maxY, minY
+	}
+	return minX, minY, maxX, maxY
+}
+
+func scanXYZDirTilesForBounds(xyzDir string, bounds []float64, minZoom, maxZoom int) ([]xyzTileCoord, error) {
+	var coords []xyzTileCoord
+	for z := minZoom; z <= maxZoom; z++ {
+		zDir := filepath.Join(xyzDir, strconv.Itoa(z))
+		xEntries, err := os.ReadDir(zDir)
+		if err != nil {
+			continue
+		}
+		minX, minY, maxX, maxY := xyzRangeForBounds(bounds, z)
+		for _, xe := range xEntries {
+			if !xe.IsDir() {
+				continue
+			}
+			x, err := strconv.Atoi(xe.Name())
+			if err != nil || x < minX || x > maxX {
+				continue
+			}
+			yEntries, err := os.ReadDir(filepath.Join(zDir, xe.Name()))
+			if err != nil {
+				continue
+			}
+			for _, ye := range yEntries {
+				if ye.IsDir() || !strings.HasSuffix(strings.ToLower(ye.Name()), ".png") {
+					continue
+				}
+				yStr := strings.TrimSuffix(ye.Name(), filepath.Ext(ye.Name()))
+				y, err := strconv.Atoi(yStr)
+				if err != nil || y < minY || y > maxY {
+					continue
+				}
+				coords = append(coords, xyzTileCoord{z: z, x: x, y: y})
+			}
+		}
+	}
+	return coords, nil
 }
 
 // RenderBaseLayerTile is the shared tile engine used by BOTH Local ZIP Export and ArcGIS REST Tile URL Export.
@@ -694,6 +844,17 @@ func (s *BaseLayerService) renderBaseLayerTileWithOptions(
 	includeMappls, includeUjjainWMS, wmtsTileURL, err := resolveBaseLayerSources(bl)
 	if err != nil {
 		return nil, false, 0, err
+	}
+	if !includeMappls && !includeUjjainWMS && wmtsTileURL == "" {
+		xyzDir, mbtilesPath := s.resolveBaseLayerDatasetSource(bl)
+		if xyzDir != "" || mbtilesPath != "" {
+			data, readErr := readLocalDatasetTile(xyzDir, mbtilesPath, z, x, y)
+			if readErr != nil {
+				return nil, false, 0, readErr
+			}
+			return data, true, 0, nil
+		}
+		return nil, false, 0, fmt.Errorf("%w: base layer dataset has no generated tiles yet", models.ErrInvalidBaseLayerRequest)
 	}
 
 	slug := sourceCacheSlug(bl.ID)
@@ -952,9 +1113,16 @@ func (s *BaseLayerService) GenerateCustomBaseLayerExport(
 	if err != nil {
 		return nil, err
 	}
-	_, _, wmtsTileURL, err := resolveBaseLayerSources(bl)
+	includeMappls, includeUjjainWMS, wmtsTileURL, err := resolveBaseLayerSources(bl)
 	if err != nil {
 		return nil, err
+	}
+	var datasetXYZDir, datasetMBTiles string
+	if !includeMappls && !includeUjjainWMS && wmtsTileURL == "" {
+		datasetXYZDir, datasetMBTiles = s.resolveBaseLayerDatasetSource(bl)
+		if datasetXYZDir == "" && datasetMBTiles == "" {
+			return nil, fmt.Errorf("%w: base layer dataset has no XYZ tile cache or MBTiles source for export", models.ErrInvalidBaseLayerRequest)
+		}
 	}
 
 	minZoom := 0
@@ -999,7 +1167,12 @@ func (s *BaseLayerService) GenerateCustomBaseLayerExport(
 		return nil, fmt.Errorf("%w: selected bounds do not intersect the base layer coverage", models.ErrInvalidBaseLayerRequest)
 	}
 
-	tiles, err := CalculateXYZTilesForBounds(bounds, minZoom, maxZoom)
+	var tiles []xyzTileCoord
+	if datasetXYZDir != "" {
+		tiles, err = scanXYZDirTilesForBounds(datasetXYZDir, bounds, minZoom, maxZoom)
+	} else {
+		tiles, err = CalculateXYZTilesForBounds(bounds, minZoom, maxZoom)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1011,53 +1184,72 @@ func (s *BaseLayerService) GenerateCustomBaseLayerExport(
 	jobPath := exportJobStatePath(bl.ID, minZoom, maxZoom, bounds)
 
 	// Pre-flight source validation: test one representative tile inside coverage before queuing bulk jobs.
-	// Pick a sample tile near the center of the requested bounds at minZoom (or zoom 12 if in range).
-	sampleZ := minZoom
-	if minZoom <= 12 && maxZoom >= 12 {
-		sampleZ = 12
-	}
-	cLon := (bounds[0] + bounds[2]) / 2.0
-	if bounds[0] > bounds[2] {
-		cLon = bounds[0]
-	}
-	cLat := (bounds[1] + bounds[3]) / 2.0
-	sx, sy := lonLatToTileXYZ(cLon, cLat, sampleZ)
 	probeProfile := newExportSourceProfile(workers, wmtsTileURL != "", nil)
-	probeCtx, probeCancel := context.WithTimeout(ctx, 20*time.Second)
-	probeBytes, _, probeRetries, probeErr := s.renderBaseLayerTileWithOptions(probeCtx, bl, sampleZ, sx, sy, useCache, probeProfile)
-	probeCancel()
-	if probeErr != nil {
-		failMap, _ := probeProfile.failures.snapshot()
-		errStr := fmt.Sprintf("source validation failed at z=%d x=%d y=%d: %v", sampleZ, sx, sy, probeErr)
-		setBaseLayerExportProgress(BaseLayerExportProgress{
-			ExportID:         req.ExportID,
-			Status:           "failed",
-			SourceMode:       probeProfile.mode,
-			CurrentZoom:      sampleZ,
-			TotalTiles:       totalTiles,
-			RemainingTiles:   totalTiles,
-			FailedTiles:      1,
-			FailureBreakdown: failMap,
-			Error:            errStr,
-		})
-		return nil, fmt.Errorf("%s: %w", fmt.Sprintf("source validation failed at z=%d x=%d y=%d", sampleZ, sx, sy), probeErr)
-	}
-	if cfg, cfgErr := png.DecodeConfig(bytes.NewReader(probeBytes)); cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		errMsg := fmt.Sprintf("source validation returned invalid PNG image at z=%d x=%d y=%d", sampleZ, sx, sy)
-		if cfgErr != nil {
-			errMsg = fmt.Sprintf("%s: %v", errMsg, cfgErr)
+	var probeRetries int64
+	if datasetXYZDir != "" || datasetMBTiles != "" {
+		var sampleBytes []byte
+		for _, cand := range tiles {
+			b, rErr := readLocalDatasetTile(datasetXYZDir, datasetMBTiles, cand.z, cand.x, cand.y)
+			if rErr == nil && len(b) > 0 {
+				sampleBytes = b
+				break
+			}
 		}
-		setBaseLayerExportProgress(BaseLayerExportProgress{
-			ExportID:       req.ExportID,
-			Status:         "failed",
-			SourceMode:     probeProfile.mode,
-			CurrentZoom:    sampleZ,
-			TotalTiles:     totalTiles,
-			RemainingTiles: totalTiles,
-			FailedTiles:    1,
-			Error:          errMsg,
-		})
-		return nil, permanentTileError{err: errors.New(errMsg)}
+		if len(sampleBytes) == 0 {
+			return nil, fmt.Errorf("%w: no valid PNG tiles found in dataset for zoom range %d-%d", models.ErrInvalidBaseLayerRequest, minZoom, maxZoom)
+		}
+		if cfg, cfgErr := png.DecodeConfig(bytes.NewReader(sampleBytes)); cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			return nil, permanentTileError{err: fmt.Errorf("dataset tile validation failed: invalid PNG")}
+		}
+	} else {
+		// Pick a sample tile near the center of the requested bounds at minZoom (or zoom 12 if in range).
+		sampleZ := minZoom
+		if minZoom <= 12 && maxZoom >= 12 {
+			sampleZ = 12
+		}
+		cLon := (bounds[0] + bounds[2]) / 2.0
+		if bounds[0] > bounds[2] {
+			cLon = bounds[0]
+		}
+		cLat := (bounds[1] + bounds[3]) / 2.0
+		sx, sy := lonLatToTileXYZ(cLon, cLat, sampleZ)
+		probeCtx, probeCancel := context.WithTimeout(ctx, 20*time.Second)
+		probeBytes, _, pRetries, probeErr := s.renderBaseLayerTileWithOptions(probeCtx, bl, sampleZ, sx, sy, useCache, probeProfile)
+		probeCancel()
+		probeRetries = pRetries
+		if probeErr != nil {
+			failMap, _ := probeProfile.failures.snapshot()
+			errStr := fmt.Sprintf("source validation failed at z=%d x=%d y=%d: %v", sampleZ, sx, sy, probeErr)
+			setBaseLayerExportProgress(BaseLayerExportProgress{
+				ExportID:         req.ExportID,
+				Status:           "failed",
+				SourceMode:       probeProfile.mode,
+				CurrentZoom:      sampleZ,
+				TotalTiles:       totalTiles,
+				RemainingTiles:   totalTiles,
+				FailedTiles:      1,
+				FailureBreakdown: failMap,
+				Error:            errStr,
+			})
+			return nil, fmt.Errorf("%s: %w", fmt.Sprintf("source validation failed at z=%d x=%d y=%d", sampleZ, sx, sy), probeErr)
+		}
+		if cfg, cfgErr := png.DecodeConfig(bytes.NewReader(probeBytes)); cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+			errMsg := fmt.Sprintf("source validation returned invalid PNG image at z=%d x=%d y=%d", sampleZ, sx, sy)
+			if cfgErr != nil {
+				errMsg = fmt.Sprintf("%s: %v", errMsg, cfgErr)
+			}
+			setBaseLayerExportProgress(BaseLayerExportProgress{
+				ExportID:       req.ExportID,
+				Status:         "failed",
+				SourceMode:     probeProfile.mode,
+				CurrentZoom:    sampleZ,
+				TotalTiles:     totalTiles,
+				RemainingTiles: totalTiles,
+				FailedTiles:    1,
+				Error:          errMsg,
+			})
+			return nil, permanentTileError{err: errors.New(errMsg)}
+		}
 	}
 
 	outZipFile, err := os.CreateTemp("", "veracity_baselayer_export_*.zip")
