@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react"
 import { Map as MapLibreMap } from "maplibre-gl"
 import { Globe, Map as MapIcon, CheckCircle2, AlertTriangle, Compass, Loader2 } from "lucide-react"
-import { baseLayerPreviewUrl } from "../../api"
+import { API_URL, baseLayerPreviewUrl } from "../../api"
 import { initializeMapplsComposite } from "../../lib/baselayers/mapplsComposite"
 
 export default function BaseLayerPreview({ layer, title = "Selected Base Layer Preview" }) {
@@ -10,7 +10,14 @@ export default function BaseLayerPreview({ layer, title = "Selected Base Layer P
   const [liveError, setLiveError] = useState("")
 
   const isComposite = Boolean(layer && (layer.source_type === "composite" || layer.id === "mappls_ujjain_cctv"))
-  const isWMTS = Boolean(layer && (layer.source_type === "wmts" || layer.id === "uscl_kumbh_mela"))
+  const isWMTS = Boolean(
+    layer &&
+      (layer.source_type === "wmts" ||
+        layer.source_type === "xyz" ||
+        layer.source_type === "wms" ||
+        layer.rendering_source?.mode === "tiles" ||
+        layer.id === "uscl_kumbh_mela")
+  )
   const isLivePreview = isComposite || isWMTS
 
   useEffect(() => {
@@ -30,7 +37,11 @@ export default function BaseLayerPreview({ layer, title = "Selected Base Layer P
     const zoom = layer?.rendering_source?.default_zoom || 12
 
     if (isWMTS) {
-      const tileUrl = layer?.tile_url || layer?.rendering_source?.tile_url || ""
+      const rawTileUrl = layer?.tile_url || layer?.rendering_source?.tile_url || ""
+      const tileUrl =
+        rawTileUrl && !/^https?:\/\//i.test(rawTileUrl)
+          ? `${API_URL}${rawTileUrl.startsWith("/") ? "" : "/"}${rawTileUrl}`
+          : rawTileUrl
       if (!tileUrl) {
         setLiveStatus("error")
         setLiveError("WMTS tile URL is missing.")
@@ -41,8 +52,8 @@ export default function BaseLayerPreview({ layer, title = "Selected Base Layer P
           type: "raster",
           tiles: [tileUrl],
           tileSize: layer?.tile_size || 256,
-          minzoom: 10,
-          maxzoom: 21,
+          minzoom: layer?.rendering_source?.min_zoom ?? (layer?.id === "uscl_kumbh_mela" ? 10 : 0),
+          maxzoom: layer?.rendering_source?.max_zoom ?? 21,
         }
         if (Array.isArray(layer?.extent) && layer.extent.length === 4) {
           sourceOpts.bounds = layer.extent.map(Number)

@@ -27,6 +27,8 @@ import {
   selectWorkspaceBaseLayer,
   getWorkspaceMapView,
   updateWorkspaceMapView,
+  refreshBaseLayerLink,
+  baseLayerEventsUrl,
 } from "../api"
 import WorkspaceNavigation from "../components/workspace/WorkspaceNavigation"
 import WorkspaceMap from "../components/WorkspaceMap"
@@ -42,6 +44,7 @@ import CRSManagerModal from "../components/gis/CRSManagerModal"
 import DatasetBrowserModal from "../components/gis/DatasetBrowserModal"
 import MapLibreGISController from "../components/gis/MapLibreGISController"
 import BaseLayerSelectionModal from "../components/baselayers/BaseLayerSelectionModal"
+import RegisterLinkModal from "../components/baselayers/RegisterLinkModal"
 import WorkspaceMenuBar from "../components/workspace/WorkspaceMenuBar"
 import WorkspaceToolbar from "../components/workspace/WorkspaceToolbar"
 import ThreeGroupLayersPanel from "../components/workspace/ThreeGroupLayersPanel"
@@ -737,6 +740,48 @@ export default function WorkspacePage() {
 
   // Export state
   const [exportModalOpen, setExportModalOpen] = useState(false)
+  const [registerLinkModalOpen, setRegisterLinkModalOpen] = useState(false)
+  const [refreshingBaseLayer, setRefreshingBaseLayer] = useState(false)
+
+  const handleRefreshActiveBaseLayer = useCallback(async () => {
+    if (!activeBaseLayer?.id || refreshingBaseLayer) return
+    setRefreshingBaseLayer(true)
+    try {
+      const res = await refreshBaseLayerLink(activeBaseLayer.id, false)
+      const st = res?.refresh_status
+      const updated = res?.base_layer
+      if (st?.has_changes && updated) {
+        setActiveBaseLayer(updated)
+        setCustomBaseLayers((prev) => prev.map((l) => (l.id === updated.id ? updated : l)))
+      }
+    } catch {
+      // Keep current layer state on transient upstream errors
+    } finally {
+      setRefreshingBaseLayer(false)
+    }
+  }, [activeBaseLayer?.id, refreshingBaseLayer])
+
+  useEffect(() => {
+    if (!activeBaseLayer?.rendering_source?.link_source_type || typeof EventSource === "undefined") {
+      return undefined
+    }
+    const es = new EventSource(baseLayerEventsUrl())
+    const onRefreshed = (ev) => {
+      try {
+        const payload = JSON.parse(ev.data)
+        const updated = payload?.base_layer
+        if (payload?.status?.has_changes && updated?.id) {
+          setCustomBaseLayers((prev) => prev.map((l) => (l.id === updated.id ? updated : l)))
+          setActiveBaseLayer((prev) => (prev?.id === updated.id ? updated : prev))
+        }
+      } catch {}
+    }
+    es.addEventListener("layer_refreshed", onRefreshed)
+    return () => {
+      es.removeEventListener("layer_refreshed", onRefreshed)
+      es.close()
+    }
+  }, [activeBaseLayer?.id, activeBaseLayer?.rendering_source?.link_source_type])
   const [exportModalBuildings, setExportModalBuildings] = useState([])
   const [exportModalDatasets, setExportModalDatasets] = useState([])
   const [exportError, setExportError] = useState(null)
@@ -1013,6 +1058,7 @@ export default function WorkspacePage() {
       crsModalOpen ||
       datasetBrowserOpen ||
       exportModalOpen ||
+      registerLinkModalOpen ||
       reopenModalOpen ||
       baseLayerModalOpen ||
       shortcutsModalOpen ||
@@ -1126,6 +1172,7 @@ export default function WorkspacePage() {
     crsModalOpen,
     datasetBrowserOpen,
     exportModalOpen,
+    registerLinkModalOpen,
     reopenModalOpen,
     baseLayerModalOpen,
     shortcutsModalOpen,
@@ -1212,6 +1259,7 @@ export default function WorkspacePage() {
         onOpenProperties={() => setGuideModalOpen(true)}
         onRename={handleRenameWorkspace}
         onExport={openExportModal}
+        onRegisterLink={() => setRegisterLinkModalOpen(true)}
         onReopen={() => {
           if (confirmDiscard()) setReopenModalOpen(true)
         }}
@@ -1422,6 +1470,8 @@ export default function WorkspacePage() {
                         setBaseLayerModalMode("select")
                         setBaseLayerModalOpen(true)
                       }}
+                      onRefreshBaseLayer={handleRefreshActiveBaseLayer}
+                      refreshingBaseLayer={refreshingBaseLayer}
                       onChangeBasePrefs={handleChangeMapViewPrefs}
                       onRasterImageUpdated={handleRasterImageUpdated}
                       onCollapse={() => handleTogglePanel("layers")}
@@ -1853,6 +1903,28 @@ export default function WorkspacePage() {
         onExport={handlePerformExport}
         exporting={exporting}
         error={exportError}
+      />
+
+      <RegisterLinkModal
+        open={registerLinkModalOpen}
+        workspaceId={gisMapId}
+        activeBaseLayer={activeBaseLayer}
+        onClose={() => setRegisterLinkModalOpen(false)}
+        onRegistered={(result) => {
+          setRegisterLinkModalOpen(false)
+          if (result?.baseLayer) {
+            setActiveBaseLayer(result.baseLayer)
+            setCustomBaseLayers((prev) => [
+              result.baseLayer,
+              ...prev.filter((l) => l.id !== result.baseLayer.id),
+            ])
+            setMapViewPrefs((prev) => ({
+              ...prev,
+              view_type: "custom",
+              base_layer_visible: true,
+            }))
+          }
+        }}
       />
 
       <EnhancementModal

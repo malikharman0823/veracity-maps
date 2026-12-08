@@ -954,7 +954,13 @@ func (s *BaseLayerService) DeleteBaseLayer(ctx context.Context, userID, id strin
 	if bl.UserID != userID {
 		return models.ErrBaseLayerAccessDenied
 	}
-	return s.repo.DeleteBaseLayer(ctx, id)
+	if err := s.repo.DeleteBaseLayer(ctx, id); err != nil {
+		return err
+	}
+	deleteLinkConfig(id)
+	invalidateLinkTileCacheForLayer(id)
+	stopLinkPeriodicRefresh(id)
+	return nil
 }
 
 // ValidateBaseLayer inspects the base layer's source dataset, CRS, extent, and rendering compatibility.

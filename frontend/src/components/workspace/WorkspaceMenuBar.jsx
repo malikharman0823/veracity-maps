@@ -5,6 +5,7 @@ import {
   Loader2,
   AlertCircle,
   Bookmark,
+  Link2,
   LogOut,
   ChevronRight,
   RefreshCw,
@@ -28,6 +29,7 @@ export default function WorkspaceMenuBar({
   onOpenProperties,
   onRename,
   onExport,
+  onRegisterLink,
   onReopen,
   onCloseWorkspace,
   onClearWorkspace,
@@ -273,6 +275,16 @@ export default function WorkspaceMenuBar({
           >
             <Bookmark className="size-3" />
             <span>Export Local Map</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRegisterLink}
+            className="h-6 px-2.5 rounded-[4px] border border-neutral-300 dark:border-[#343434] bg-neutral-50 dark:bg-[#252525] text-neutral-800 dark:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-[#303030] text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+            title="Register Link"
+          >
+            <Link2 className="size-3 text-[#24b47e] dark:text-[#3ecf8e]" />
+            <span>Register Link</span>
           </button>
 
           <ThemeToggle />

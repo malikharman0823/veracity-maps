@@ -60,6 +60,8 @@ export default function ThreeGroupLayersPanel({
   onOpenAddVector,
   onOpenAddRaster,
   onOpenChangeBaseLayer,
+  onRefreshBaseLayer,
+  refreshingBaseLayer = false,
   onChangeBasePrefs,
   onRasterImageUpdated,
   onCollapse,
@@ -816,6 +818,17 @@ export default function ThreeGroupLayersPanel({
                     View: {mapViewPrefs?.view_type || "world"} • {activeBaseLayer?.crs || "EPSG:3857"}
                   </div>
                 </div>
+                {activeBaseLayer?.rendering_source?.link_source_type && onRefreshBaseLayer && (
+                  <button
+                    type="button"
+                    disabled={refreshingBaseLayer}
+                    onClick={onRefreshBaseLayer}
+                    className="px-1.5 py-0.5 rounded bg-neutral-200 dark:bg-[#2c2c2c] hover:bg-[#3ecf8e] hover:text-[#141414] text-[10px] font-semibold cursor-pointer shrink-0 disabled:opacity-40"
+                    title="Check upstream for tile updates"
+                  >
+                    {refreshingBaseLayer ? "…" : "Refresh"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onOpenChangeBaseLayer}

@@ -502,8 +502,32 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			rt.baseLayerH.MapplsSDKConfig(w, r)
 			return
 		}
+		if path == "/api/base-layers/links/analyze" {
+			rt.baseLayerH.AnalyzeLink(w, r, requestUserID(r))
+			return
+		}
+		if path == "/api/base-layers/links/validate" {
+			rt.baseLayerH.ValidateLink(w, r, requestUserID(r))
+			return
+		}
+		if path == "/api/base-layers/links" {
+			rt.baseLayerH.RegisterLink(w, r, requestUserID(r))
+			return
+		}
+		if path == "/api/base-layers/events" {
+			rt.baseLayerH.LinkEventsSSE(w, r)
+			return
+		}
 		sub := strings.TrimPrefix(path, "/api/base-layers/")
 		parts := strings.Split(sub, "/")
+		if len(parts) == 7 && parts[0] == "links" && parts[1] == "preview" && parts[2] != "" && parts[3] == "tiles" {
+			rt.baseLayerH.ProxyLinkTile(w, r, requestUserID(r), parts[2], parts[4], parts[5], parts[6])
+			return
+		}
+		if len(parts) == 5 && parts[0] != "" && parts[1] == "tiles" {
+			rt.baseLayerH.ProxyLinkTile(w, r, requestUserID(r), parts[0], parts[2], parts[3], parts[4])
+			return
+		}
 		if len(parts) == 1 && parts[0] != "" {
 			rt.baseLayerH.BaseLayerItem(w, r, requestUserID(r), parts[0])
 			return
@@ -515,6 +539,12 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 				return
 			case "validate":
 				rt.baseLayerH.ValidateBaseLayer(w, r, requestUserID(r), parts[0])
+				return
+			case "refresh":
+				rt.baseLayerH.RefreshLink(w, r, requestUserID(r), parts[0])
+				return
+			case "refresh-status":
+				rt.baseLayerH.LinkRefreshStatus(w, r, requestUserID(r), parts[0])
 				return
 			case "sdk-config":
 				if parts[0] == "mappls" {

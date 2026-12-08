@@ -1613,6 +1613,36 @@ export async function validateBaseLayer(id) {
   return response.data.data
 }
 
+export async function analyzeBaseLayerLink(payload) {
+  const response = await client.post("/api/base-layers/links/analyze", payload)
+  return response.data.data
+}
+
+export async function validateBaseLayerLink(payload) {
+  const response = await client.post("/api/base-layers/links/validate", payload)
+  return response.data.data
+}
+
+export async function registerBaseLayerLink(payload) {
+  const response = await client.post("/api/base-layers/links", payload)
+  return response.data.data
+}
+
+export async function refreshBaseLayerLink(id, force = false) {
+  const q = force ? "?force=1" : ""
+  const response = await client.post(`/api/base-layers/${encodeURIComponent(id)}/refresh${q}`)
+  return response.data.data
+}
+
+export async function getBaseLayerRefreshStatus(id) {
+  const response = await client.get(`/api/base-layers/${encodeURIComponent(id)}/refresh-status`)
+  return response.data.data
+}
+
+export function baseLayerEventsUrl() {
+  return `${API_URL}/api/base-layers/events`
+}
+
 export async function getMapplsSDKConfig() {
   const response = await client.get("/api/base-layers/mappls/sdk-config")
   return response.data.data
