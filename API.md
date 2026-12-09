@@ -10,6 +10,3 @@ http://localhost:5173/api/base-layers/mappls_ujjain_cctv/live-map/view
 http://10.192.0.210:5173/api/base-layers/mappls_ujjain_cctv/live-map
 - Localhost:
 http://localhost:5173/api/base-layers/mappls_ujjain_cctv/live-map
-
-- Localhost:
-http://localhost:5173/api/base-layers/mappls_ujjain_cctv/live-map
