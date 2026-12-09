@@ -19,6 +19,7 @@ import {
   uploadDataset,
   getDataset,
   registerBaseLayer,
+  deleteBaseLayer,
   getWorkspaceBaseLayer,
   selectWorkspaceBaseLayer,
   datasetSourceImageUrl,
@@ -49,6 +50,7 @@ export default function BaseLayerSelectionModal({
   wmsCustomLayers = [],
   onCancel,
   onConfirmed,
+  onDeleted,
 }) {
   const navigate = useNavigate()
   const [mode, setMode] = useState(initialMode)
@@ -98,10 +100,16 @@ export default function BaseLayerSelectionModal({
         status: "ready",
         is_default: true,
       }
-      const list = [
+      const rawList = [
         ...(Array.isArray(wmsCustomLayers) ? wmsCustomLayers : []),
         ...(libData?.base_layers || []),
       ]
+      const seenIds = new Set()
+      const list = rawList.filter((item) => {
+        if (!item?.id || seenIds.has(item.id)) return false
+        seenIds.add(item.id)
+        return true
+      })
       setDefaultWorldMap(worldMap)
       setCustomLayers(list)
 
@@ -324,6 +332,29 @@ export default function BaseLayerSelectionModal({
     extent: [68.0, 6.5, 97.5, 37.1],
     status: "ready",
     is_default: false,
+  }
+
+  const handleDeleteLayer = async (layer) => {
+    if (!layer?.id) return
+    setError("")
+    try {
+      await deleteBaseLayer(layer.id).catch((err) => {
+        if (err?.response?.status !== 404) throw err
+      })
+      setCustomLayers((prev) => prev.filter((item) => item.id !== layer.id))
+      if (selectedLayer?.id === layer.id) {
+        setSelectedLayer(defaultWorldMap || null)
+        if (workspaceId) {
+          await selectWorkspaceBaseLayer(workspaceId, {
+            base_layer_type: "world_map",
+            base_layer_id: "world_map",
+          }).catch(() => undefined)
+        }
+      }
+      onDeleted?.(layer, defaultWorldMap)
+    } catch (err) {
+      setError(errorText(err, "Unable to remove base layer."))
+    }
   }
 
   const handleConfirmSelection = async () => {
@@ -824,14 +855,24 @@ export default function BaseLayerSelectionModal({
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      {filteredCustom.map((layer) => (
-                        <BaseLayerCard
-                          key={layer.id}
-                          layer={layer}
-                          selected={selectedLayer?.id === layer.id}
-                          onSelect={setSelectedLayer}
-                        />
-                      ))}
+                      {filteredCustom.map((layer) => {
+                        const isBuiltIn =
+                          layer.is_default ||
+                          layer.id === "world_map" ||
+                          layer.id === "mappls" ||
+                          layer.id === "mappls_ujjain_cctv" ||
+                          layer.id === "uscl_kumbh_mela"
+                        return (
+                          <BaseLayerCard
+                            key={layer.id}
+                            layer={layer}
+                            selected={selectedLayer?.id === layer.id}
+                            onSelect={setSelectedLayer}
+                            showManagementActions={!isBuiltIn}
+                            onDelete={!isBuiltIn ? handleDeleteLayer : undefined}
+                          />
+                        )
+                      })}
                     </div>
                   )}
                 </div>

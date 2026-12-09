@@ -250,12 +250,8 @@ export function syncMapBaseAndView(
         },
         { opacity: safeOpacity, visible }
       )
-    } else if (mode === "wmts" || customBaseLayer.source_type === "wmts" || rs.link_source_type) {
-      const rawUrl = customBaseLayer.tile_url || rs.tile_url || rs.tile_url_template || ""
-      const wmtsUrl =
-        rawUrl && !/^https?:\/\//i.test(rawUrl)
-          ? `${API_URL}${rawUrl.startsWith("/") ? "" : "/"}${rawUrl}`
-          : rawUrl
+    } else if (mode === "wmts" || customBaseLayer.source_type === "wmts") {
+      const wmtsUrl = customBaseLayer.tile_url || rs.tile_url || ""
       if (wmtsUrl) {
         const existingCustom = map.getSource(CUSTOM_BASE_SOURCE_ID)
         if (!existingCustom || existingCustom._currentKey !== `wmts:${wmtsUrl}`) {
@@ -269,7 +265,7 @@ export function syncMapBaseAndView(
               type: "raster",
               tiles: [wmtsUrl],
               tileSize: customBaseLayer.tile_size || rs.tile_size || 256,
-              minzoom: rs.min_zoom ?? (customBaseLayer.id === "uscl_kumbh_mela" ? 10 : 0),
+              minzoom: 10,
               maxzoom: rs.max_zoom ?? 21,
             }
             if (Array.isArray(customBaseLayer.extent) && customBaseLayer.extent.length === 4) {

@@ -443,186 +443,84 @@ func (h *Handler) ArcGISMapServerTile(w http.ResponseWriter, r *http.Request, us
 	_, _ = w.Write(pngBytes)
 }
 
-// AnalyzeLink handles POST /api/base-layers/links/analyze.
-func (h *Handler) AnalyzeLink(w http.ResponseWriter, r *http.Request, userID string) {
-	if r.Method != http.MethodPost {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is supported", nil, nil)
+func resolveRequestBaseURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	if r.Host != "" {
+		return scheme + "://" + r.Host
+	}
+	return ""
+}
+
+func writeLiveMapResponse(w http.ResponseWriter, r *http.Request, live *models.LiveMapDisplayResponse, forceHTML bool) {
+	if forceHTML || strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "html") {
+		htmlDoc := services.RenderLiveMapHTML(live)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(htmlDoc))
 		return
 	}
-	var req models.LinkAnalyzeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request payload", err.Error(), nil)
-		return
-	}
-	res, err := h.svc.AnalyzeLinkSource(r.Context(), userID, req)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"analysis": res,
+		"live_map": live,
 	})
 }
 
-// ValidateLink handles POST /api/base-layers/links/validate.
-func (h *Handler) ValidateLink(w http.ResponseWriter, r *http.Request, userID string) {
-	if r.Method != http.MethodPost {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is supported", nil, nil)
-		return
-	}
-	var req models.LinkValidateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request payload", err.Error(), nil)
-		return
-	}
-	res, err := h.svc.ValidateLinkSource(r.Context(), userID, req)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"validation": res,
-	})
-}
-
-// RegisterLink handles POST /api/base-layers/links.
-func (h *Handler) RegisterLink(w http.ResponseWriter, r *http.Request, userID string) {
-	if r.Method != http.MethodPost {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is supported", nil, nil)
-		return
-	}
-	var req models.LinkRegisterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		models.WriteError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid JSON request payload", err.Error(), nil)
-		return
-	}
-	bl, err := h.svc.RegisterLinkBaseLayer(r.Context(), userID, req)
-	if err != nil {
-		writeServiceError(w, err)
-		return
-	}
-	models.WriteJSON(w, http.StatusCreated, map[string]interface{}{
-		"base_layer": bl,
-	})
-}
-
-// ProxyLinkTile handles GET /api/base-layers/:id/tiles/:z/:x/:y(.png)
-// and GET /api/base-layers/links/preview/:token/tiles/:z/:x/:y(.png).
-func (h *Handler) ProxyLinkTile(w http.ResponseWriter, r *http.Request, userID, idOrToken, zStr, xStr, yStr string) {
+// WorkspaceLiveMap handles GET /api/workspaces/:id/base-layer/live-map and /api/workspaces/:id/live-map.
+func (h *Handler) WorkspaceLiveMap(w http.ResponseWriter, r *http.Request, userID, workspaceID string) {
 	if r.Method != http.MethodGet {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET method is supported", nil, nil)
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil, nil)
 		return
 	}
-	z, zErr := strconv.Atoi(strings.TrimSpace(zStr))
-	x, xErr := strconv.Atoi(strings.TrimSpace(xStr))
-	cleanY := strings.TrimSpace(yStr)
-	if dot := strings.Index(cleanY, "."); dot > 0 {
-		cleanY = cleanY[:dot]
-	}
-	y, yErr := strconv.Atoi(cleanY)
-	if zErr != nil || xErr != nil || yErr != nil {
-		models.WriteError(w, http.StatusBadRequest, "INVALID_TILE_COORDS", "Tile coordinates z, x, y must be integers", nil, nil)
-		return
-	}
-
-	forceRevalidate := r.URL.Query().Get("revalidate") == "1"
-	data, ct, cacheHit, err := h.svc.ProxyLinkTile(r.Context(), userID, idOrToken, z, x, y, forceRevalidate)
-	if err != nil {
-		if errors.Is(err, models.ErrBaseLayerNotFound) || errors.Is(err, models.ErrBaseLayerAccessDenied) || errors.Is(err, models.ErrInvalidBaseLayerRequest) {
-			writeServiceError(w, err)
-			return
-		}
-		models.WriteError(w, http.StatusBadGateway, "UPSTREAM_TILE_ERROR", err.Error(), nil, nil)
-		return
-	}
-	if ct == "" {
-		ct = "image/png"
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=120")
-	if cacheHit {
-		w.Header().Set("X-Tile-Cache", "HIT")
-	} else {
-		w.Header().Set("X-Tile-Cache", "MISS")
-	}
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
-}
-
-// RefreshLink handles POST /api/base-layers/:id/refresh.
-func (h *Handler) RefreshLink(w http.ResponseWriter, r *http.Request, userID, id string) {
-	if r.Method != http.MethodPost {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is supported", nil, nil)
-		return
-	}
-	force := r.URL.Query().Get("force") == "1"
-	st, bl, err := h.svc.RefreshLinkBaseLayer(r.Context(), userID, id, force)
-	if err != nil {
-		if errors.Is(err, models.ErrBaseLayerNotFound) || errors.Is(err, models.ErrBaseLayerAccessDenied) || errors.Is(err, models.ErrInvalidBaseLayerRequest) {
-			writeServiceError(w, err)
-			return
-		}
-		models.WriteError(w, http.StatusBadGateway, "UPSTREAM_REFRESH_ERROR", err.Error(), nil, nil)
-		return
-	}
-	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"refresh_status": st,
-		"base_layer":     bl,
-	})
-}
-
-// LinkRefreshStatus handles GET /api/base-layers/:id/refresh-status.
-func (h *Handler) LinkRefreshStatus(w http.ResponseWriter, r *http.Request, userID, id string) {
-	if r.Method != http.MethodGet {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET method is supported", nil, nil)
-		return
-	}
-	st, err := h.svc.GetLinkRefreshStatus(r.Context(), userID, id)
+	live, err := h.svc.GetWorkspaceLiveMapDisplay(r.Context(), userID, workspaceID, resolveRequestBaseURL(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
-		"refresh_status": st,
-	})
+	writeLiveMapResponse(w, r, live, false)
 }
 
-// LinkEventsSSE handles GET /api/base-layers/events (Server-Sent Events).
-func (h *Handler) LinkEventsSSE(w http.ResponseWriter, r *http.Request) {
+// WorkspaceLiveMapView handles GET /api/workspaces/:id/base-layer/live-map/view and /api/workspaces/:id/live-map/view.
+func (h *Handler) WorkspaceLiveMapView(w http.ResponseWriter, r *http.Request, userID, workspaceID string) {
 	if r.Method != http.MethodGet {
-		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET method is supported", nil, nil)
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil, nil)
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		models.WriteError(w, http.StatusInternalServerError, "SSE_UNSUPPORTED", "Streaming unsupported", nil, nil)
+	live, err := h.svc.GetWorkspaceLiveMapDisplay(r.Context(), userID, workspaceID, resolveRequestBaseURL(r))
+	if err != nil {
+		writeServiceError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
-	flusher.Flush()
+	writeLiveMapResponse(w, r, live, true)
+}
 
-	ch := services.SubscribeLinkEvents()
-	defer services.UnsubscribeLinkEvents(ch)
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case ev, open := <-ch:
-			if !open {
-				return
-			}
-			payload, err := json.Marshal(ev)
-			if err != nil {
-				continue
-			}
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, payload)
-			flusher.Flush()
-		}
+// BaseLayerLiveMap handles GET /api/base-layers/:id/live-map.
+func (h *Handler) BaseLayerLiveMap(w http.ResponseWriter, r *http.Request, userID, id string) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil, nil)
+		return
 	}
+	live, err := h.svc.GetBaseLayerLiveMapDisplay(r.Context(), userID, id, resolveRequestBaseURL(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeLiveMapResponse(w, r, live, false)
+}
+
+// BaseLayerLiveMapView handles GET /api/base-layers/:id/live-map/view.
+func (h *Handler) BaseLayerLiveMapView(w http.ResponseWriter, r *http.Request, userID, id string) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil, nil)
+		return
+	}
+	live, err := h.svc.GetBaseLayerLiveMapDisplay(r.Context(), userID, id, resolveRequestBaseURL(r))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeLiveMapResponse(w, r, live, true)
 }

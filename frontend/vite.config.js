@@ -45,6 +45,16 @@ export default defineConfig(({ mode }) => {
     define,
     server: {
       host: true,
+      proxy: {
+        "/api": {
+          target: "http://localhost:8000",
+          changeOrigin: false,
+        },
+        "/arcgis": {
+          target: "http://localhost:8000",
+          changeOrigin: false,
+        },
+      },
     },
     build: {
       // MapLibre is intentionally kept as a lazy map chunk. The stricter,

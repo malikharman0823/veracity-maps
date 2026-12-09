@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"math"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -78,6 +80,7 @@ func (s *BaseLayerService) DefaultWorldMap() *models.BaseLayer {
 		UserID:      "system",
 		Name:        "World Map",
 		Description: "Use the default global map.",
+		Provider:    "maplibre",
 		SourceType:  models.BaseLayerTypeWorldMap,
 		SourceCRS:   "EPSG:3857",
 		ExtentMinX:  &minX,
@@ -900,21 +903,125 @@ func (s *BaseLayerService) GetBaseLayer(ctx context.Context, userID, id string) 
 	return bl, nil
 }
 
+// BuildBaseLayerAPIConfig builds a normalized, secret-free API configuration matching the layer's provider.
+func BuildBaseLayerAPIConfig(bl *models.BaseLayer) map[string]interface{} {
+	if bl == nil {
+		return nil
+	}
+	prov := strings.ToLower(strings.TrimSpace(bl.Provider))
+	st := strings.ToLower(strings.TrimSpace(bl.SourceType))
+	rs := bl.RenderingSource
+	mode := ""
+	if rs != nil {
+		if m, ok := rs["mode"].(string); ok {
+			mode = strings.ToLower(strings.TrimSpace(m))
+		}
+	}
+
+	normalizedProvider := ""
+	switch {
+	case prov == "mappls" || st == models.MapViewMappls || st == models.BaseLayerTypeComposite || mode == "composite":
+		normalizedProvider = "mappls"
+	case prov == "maplibre" || st == "maplibre" || st == models.BaseLayerTypeWorldMap || bl.IsDefault:
+		normalizedProvider = "maplibre"
+	case st == "xyz" || st == "wmts" || st == "wms":
+		normalizedProvider = st
+	case bl.DatasetID != "" || prov == "local" || st == "local" || mode == "image" || mode == "vector":
+		normalizedProvider = "local"
+	case st == "raster" || st == "geotiff" || st == "tiff" || st == "mbtiles" || st == "tile_archive":
+		normalizedProvider = "local"
+	default:
+		if prov != "" {
+			normalizedProvider = prov
+		} else {
+			normalizedProvider = st
+		}
+	}
+
+	cfg := map[string]interface{}{
+		"provider":      normalizedProvider,
+		"base_layer_id": bl.ID,
+		"source_type":   bl.SourceType,
+		"source_crs":    bl.SourceCRS,
+		"extent":        bl.Extent,
+	}
+
+	if normalizedProvider == "mappls" {
+		cfg["renderer"] = "mappls"
+		cfg["sdk_config_endpoint"] = "/api/base-layers/mappls/sdk-config"
+		includeWMS := st == models.BaseLayerTypeComposite || mode == "composite"
+		cfg["include_wms"] = includeWMS
+		if rs != nil {
+			if wmsURL, ok := rs["wms_tile_url"].(string); ok && wmsURL != "" {
+				cfg["wms_tile_url"] = wmsURL
+			}
+			if dc, ok := rs["default_center"]; ok {
+				cfg["center"] = dc
+			}
+			if dz, ok := rs["default_zoom"]; ok {
+				cfg["zoom"] = dz
+			}
+		}
+		return cfg
+	}
+
+	cfg["renderer"] = "maplibre"
+	tileURL := strings.TrimSpace(bl.TileURL)
+	if tileURL == "" && rs != nil {
+		if u, ok := rs["tile_url"].(string); ok && strings.TrimSpace(u) != "" {
+			tileURL = strings.TrimSpace(u)
+		} else if u, ok := rs["tile_url_template"].(string); ok && strings.TrimSpace(u) != "" {
+			tileURL = strings.TrimSpace(u)
+		}
+	}
+	if tileURL != "" {
+		cfg["tile_url"] = tileURL
+	}
+	if bl.TileSize > 0 {
+		cfg["tile_size"] = bl.TileSize
+	} else if rs != nil {
+		if ts, ok := rs["tile_size"]; ok {
+			cfg["tile_size"] = ts
+		}
+	}
+	if rs != nil {
+		for _, k := range []string{"min_zoom", "max_zoom", "tile_min_zoom", "tile_max_zoom", "style_url", "image_url", "geojson_url", "has_credentials", "credential_keys", "refresh_version"} {
+			if v, ok := rs[k]; ok {
+				cfg[k] = v
+			}
+		}
+	}
+	return cfg
+}
+
 // GetBaseLayerPreview returns preview metadata and thumbnail URL for a base layer.
 func (s *BaseLayerService) GetBaseLayerPreview(ctx context.Context, userID, id string) (*models.BaseLayerPreviewResponse, error) {
 	bl, err := s.GetBaseLayer(ctx, userID, id)
 	if err != nil {
 		return nil, err
 	}
+	apiCfg := BuildBaseLayerAPIConfig(bl)
+	providerName := bl.Provider
+	if providerName == "" && apiCfg != nil {
+		if p, ok := apiCfg["provider"].(string); ok {
+			providerName = p
+		}
+	}
 	return &models.BaseLayerPreviewResponse{
 		ID:              bl.ID,
 		Name:            bl.Name,
 		Description:     bl.Description,
+		Provider:        providerName,
 		SourceType:      bl.SourceType,
 		SourceCRS:       bl.SourceCRS,
+		TileURL:         bl.TileURL,
+		TileFormat:      bl.TileFormat,
+		TileSize:        bl.TileSize,
+		TileScheme:      bl.TileScheme,
 		Extent:          bl.Extent,
 		PreviewURL:      bl.PreviewPath,
 		RenderingSource: bl.RenderingSource,
+		APIConfig:       apiCfg,
 		Status:          bl.Status,
 		IsDefault:       bl.IsDefault,
 	}, nil
@@ -954,13 +1061,7 @@ func (s *BaseLayerService) DeleteBaseLayer(ctx context.Context, userID, id strin
 	if bl.UserID != userID {
 		return models.ErrBaseLayerAccessDenied
 	}
-	if err := s.repo.DeleteBaseLayer(ctx, id); err != nil {
-		return err
-	}
-	deleteLinkConfig(id)
-	invalidateLinkTileCacheForLayer(id)
-	stopLinkPeriodicRefresh(id)
-	return nil
+	return s.repo.DeleteBaseLayer(ctx, id)
 }
 
 // ValidateBaseLayer inspects the base layer's source dataset, CRS, extent, and rendering compatibility.
@@ -1148,7 +1249,7 @@ func (s *BaseLayerService) GetWorkspaceBaseLayer(ctx context.Context, userID, wo
 
 	wbl.HasSavedSelection = true
 	if wbl.BaseLayerType == models.BaseLayerTypeCustom && wbl.BaseLayerID != "" {
-		bl, blErr := s.repo.GetBaseLayer(ctx, wbl.BaseLayerID)
+		bl, blErr := s.GetBaseLayer(ctx, userID, wbl.BaseLayerID)
 		if blErr != nil || bl == nil {
 			wbl.PreviousUnavailable = true
 			wbl.UnavailableWarning = "The previously saved custom base layer is unavailable or was removed. Please select another custom base layer or switch to the Default World Map."
@@ -1378,4 +1479,421 @@ func (s *BaseLayerService) UpdateWorkspaceMapView(ctx context.Context, userID, w
 	}
 
 	return existing, nil
+}
+
+func prefixLiveBaseURL(baseURL, rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		return trimmed
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base != "" && strings.HasPrefix(trimmed, "/") {
+		return base + trimmed
+	}
+	return trimmed
+}
+
+func resolveLiveMapViewport(bl *models.BaseLayer, apiCfg map[string]interface{}, mapplsCfg *MapplsSDKConfig) (map[string]float64, float64, []float64) {
+	center := map[string]float64{
+		"lat": 23.1765,
+		"lng": 75.7885,
+	}
+	zoom := 12.0
+	if mapplsCfg != nil {
+		if lat, ok := mapplsCfg.DefaultCenter["lat"]; ok && lat != 0 {
+			center["lat"] = lat
+		}
+		if lng, ok := mapplsCfg.DefaultCenter["lng"]; ok && lng != 0 {
+			center["lng"] = lng
+		}
+		if mapplsCfg.DefaultZoom > 0 {
+			zoom = float64(mapplsCfg.DefaultZoom)
+		}
+	}
+	var bounds []float64
+	if bl != nil && len(bl.Extent) == 4 {
+		bounds = append([]float64(nil), bl.Extent...)
+		w, s, e, n := bl.Extent[0], bl.Extent[1], bl.Extent[2], bl.Extent[3]
+		if !math.IsNaN(w) && !math.IsNaN(s) && !math.IsNaN(e) && !math.IsNaN(n) {
+			span := math.Max(math.Abs(e-w), math.Abs(n-s))
+			if span >= 120 {
+				zoom = 2
+			} else if span >= 20 {
+				zoom = 5
+			} else if span >= 2 {
+				zoom = 9
+			} else {
+				zoom = 12
+			}
+			center["lng"] = (w + e) / 2.0
+			center["lat"] = (s + n) / 2.0
+		}
+	}
+	if apiCfg != nil {
+		if dc, ok := apiCfg["center"].(map[string]float64); ok {
+			if lat, okLat := dc["lat"]; okLat && !math.IsNaN(lat) {
+				center["lat"] = lat
+			}
+			if lng, okLng := dc["lng"]; okLng && !math.IsNaN(lng) {
+				center["lng"] = lng
+			}
+		} else if dcMap, ok := apiCfg["center"].(map[string]interface{}); ok {
+			if lat, okLat := dcMap["lat"].(float64); okLat && !math.IsNaN(lat) {
+				center["lat"] = lat
+			}
+			if lng, okLng := dcMap["lng"].(float64); okLng && !math.IsNaN(lng) {
+				center["lng"] = lng
+			}
+		}
+		if dz, ok := apiCfg["zoom"].(float64); ok && dz > 0 {
+			zoom = dz
+		} else if dzInt, ok := apiCfg["zoom"].(int); ok && dzInt > 0 {
+			zoom = float64(dzInt)
+		}
+	}
+	return center, zoom, bounds
+}
+
+func (s *BaseLayerService) buildLiveMapDisplay(
+	ctx context.Context,
+	workspaceID string,
+	selectedAt *time.Time,
+	visible bool,
+	opacity float64,
+	bl *models.BaseLayer,
+	baseURL string,
+) *models.LiveMapDisplayResponse {
+	if math.IsNaN(opacity) || opacity < 0 || opacity > 1 {
+		opacity = 1.0
+	}
+	mapplsCfg := s.GetMapplsSDKConfig(ctx)
+	if mapplsCfg != nil && mapplsCfg.WMSTileURL != "" {
+		mapplsCfg.WMSTileURL = prefixLiveBaseURL(baseURL, mapplsCfg.WMSTileURL)
+	}
+
+	apiCfg := BuildBaseLayerAPIConfig(bl)
+	provider := "mappls"
+	if apiCfg != nil {
+		if p, ok := apiCfg["provider"].(string); ok && strings.TrimSpace(p) != "" {
+			provider = p
+		}
+	}
+
+	center, zoom, bounds := resolveLiveMapViewport(bl, apiCfg, mapplsCfg)
+
+	mode := "mappls_vector"
+	var overlay *models.LiveMapOverlayConfig
+
+	tileSize := 256
+	if bl.TileSize > 0 {
+		tileSize = bl.TileSize
+	}
+	minZoom := 0
+	maxZoom := 22
+	if apiCfg != nil {
+		if mz, ok := apiCfg["min_zoom"].(int); ok && mz >= 0 {
+			minZoom = mz
+		}
+		if xz, ok := apiCfg["max_zoom"].(int); ok && xz > 0 {
+			maxZoom = xz
+		}
+	}
+
+	if provider == "mappls" {
+		includeWMS := false
+		if apiCfg != nil {
+			if inc, ok := apiCfg["include_wms"].(bool); ok {
+				includeWMS = inc
+			}
+		}
+		if includeWMS {
+			mode = "mappls_composite"
+			wmsURL := ""
+			if mapplsCfg != nil {
+				wmsURL = mapplsCfg.WMSTileURL
+			}
+			if apiCfg != nil {
+				if rawWMS, ok := apiCfg["wms_tile_url"].(string); ok && strings.TrimSpace(rawWMS) != "" {
+					wmsURL = prefixLiveBaseURL(baseURL, rawWMS)
+				}
+			}
+			if wmsURL != "" {
+				overlay = &models.LiveMapOverlayConfig{
+					ID:         bl.ID + "-wms",
+					Name:       bl.Name + " WMS",
+					Type:       "raster",
+					SourceType: "wms",
+					Tiles:      []string{wmsURL},
+					TileSize:   tileSize,
+					MinZoom:    minZoom,
+					MaxZoom:    maxZoom,
+					Opacity:    opacity,
+					Visible:    visible,
+					Bounds:     bounds,
+				}
+			}
+		}
+	} else {
+		mode = "mappls_overlay"
+		tileURL := ""
+		overlaySourceType := provider
+		st := strings.ToLower(strings.TrimSpace(bl.SourceType))
+		if (st == "xyz" || st == "wmts") && strings.TrimSpace(bl.TileURL) != "" {
+			tileURL = prefixLiveBaseURL(baseURL, bl.TileURL)
+			overlaySourceType = st
+		} else if st == "wms" && strings.Contains(bl.TileURL, "{bbox-epsg-3857}") {
+			tileURL = prefixLiveBaseURL(baseURL, bl.TileURL)
+			overlaySourceType = "wms"
+		} else {
+			tileURL = prefixLiveBaseURL(baseURL, fmt.Sprintf("/arcgis/rest/services/%s/MapServer/tile/{z}/{y}/{x}", url.PathEscape(bl.ID)))
+			overlaySourceType = "arcgis"
+		}
+		if tileURL != "" {
+			overlay = &models.LiveMapOverlayConfig{
+				ID:         bl.ID + "-overlay",
+				Name:       bl.Name,
+				Type:       "raster",
+				SourceType: overlaySourceType,
+				Tiles:      []string{tileURL},
+				TileSize:   tileSize,
+				MinZoom:    minZoom,
+				MaxZoom:    maxZoom,
+				Opacity:    opacity,
+				Visible:    visible,
+				Bounds:     bounds,
+			}
+		}
+	}
+
+	jsonPath := fmt.Sprintf("/api/base-layers/%s/live-map", url.PathEscape(bl.ID))
+	viewPath := fmt.Sprintf("/api/base-layers/%s/live-map/view", url.PathEscape(bl.ID))
+	if workspaceID != "" {
+		jsonPath = fmt.Sprintf("/api/workspaces/%s/base-layer/live-map", url.PathEscape(workspaceID))
+		viewPath = fmt.Sprintf("/api/workspaces/%s/base-layer/live-map/view", url.PathEscape(workspaceID))
+	}
+
+	return &models.LiveMapDisplayResponse{
+		WorkspaceID: workspaceID,
+		BaseLayerID: bl.ID,
+		SelectedAt:  selectedAt,
+		Visible:     visible,
+		Opacity:     opacity,
+		BaseLayer:   bl,
+		Mappls:      mapplsCfg,
+		Display: models.LiveMapDisplayConfig{
+			Mode:     mode,
+			Provider: provider,
+			Center:   center,
+			Zoom:     zoom,
+			Bounds:   bounds,
+			Visible:  visible,
+			Opacity:  opacity,
+			Overlay:  overlay,
+		},
+		APIConfig: apiCfg,
+		Endpoints: models.LiveMapEndpoints{
+			JSONURL:            prefixLiveBaseURL(baseURL, jsonPath),
+			ViewURL:            prefixLiveBaseURL(baseURL, viewPath),
+			SDKConfigURL:       prefixLiveBaseURL(baseURL, "/api/base-layers/mappls/sdk-config"),
+			ArcGISMapServerURL: prefixLiveBaseURL(baseURL, fmt.Sprintf("/arcgis/rest/services/%s/MapServer", url.PathEscape(bl.ID))),
+			ArcGISTileURL:      prefixLiveBaseURL(baseURL, fmt.Sprintf("/arcgis/rest/services/%s/MapServer/tile/{z}/{y}/{x}", url.PathEscape(bl.ID))),
+		},
+		GeneratedAt: time.Now().UTC(),
+	}
+}
+
+// GetWorkspaceLiveMapDisplay returns the live Mappls display configuration for the workspace's selected base layer.
+func (s *BaseLayerService) GetWorkspaceLiveMapDisplay(ctx context.Context, userID, workspaceID, baseURL string) (*models.LiveMapDisplayResponse, error) {
+	wbl, err := s.GetWorkspaceBaseLayer(ctx, userID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	bl := wbl.BaseLayer
+	if bl == nil {
+		bl = s.DefaultWorldMap()
+	}
+	var selectedAt *time.Time
+	if !wbl.UpdatedAt.IsZero() {
+		t := wbl.UpdatedAt
+		selectedAt = &t
+	}
+	return s.buildLiveMapDisplay(ctx, workspaceID, selectedAt, wbl.Visibility, wbl.Opacity, bl, baseURL), nil
+}
+
+// GetBaseLayerLiveMapDisplay returns the live Mappls display configuration for a specific base layer.
+func (s *BaseLayerService) GetBaseLayerLiveMapDisplay(ctx context.Context, userID, baseLayerID, baseURL string) (*models.LiveMapDisplayResponse, error) {
+	bl, err := s.GetBaseLayer(ctx, userID, baseLayerID)
+	if err != nil {
+		return nil, err
+	}
+	return s.buildLiveMapDisplay(ctx, "", nil, true, 1.0, bl, baseURL), nil
+}
+
+// RenderLiveMapHTML renders a self-contained Mappls Web Maps SDK v3.0 page reflecting the selected base layer.
+func RenderLiveMapHTML(live *models.LiveMapDisplayResponse) string {
+	payloadBytes, _ := json.Marshal(live)
+	title := "Live Mappls Display"
+	if live != nil && live.BaseLayer != nil && strings.TrimSpace(live.BaseLayer.Name) != "" {
+		title = live.BaseLayer.Name + " — Live Mappls Display"
+	}
+	escapedTitle := html.EscapeString(title)
+	layerName := "Base Layer"
+	if live != nil && live.BaseLayer != nil {
+		layerName = live.BaseLayer.Name
+	}
+	escapedLayerName := html.EscapeString(layerName)
+
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>%s</title>
+  <style>
+    html, body, #map { margin: 0; padding: 0; width: 100%%; height: 100%%; background: #111317; font-family: system-ui, -apple-system, sans-serif; color: #f3f4f6; }
+    .hud { position: fixed; top: 12px; left: 12px; z-index: 1000; background: rgba(17, 19, 23, 0.88); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 10px 14px; font-size: 12px; max-width: 340px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }
+    .hud-title { font-weight: 700; color: #3ecf8e; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+    .hud-dot { width: 8px; height: 8px; border-radius: 999px; background: #3ecf8e; display: inline-block; }
+    .hud-meta { color: #d1d5db; font-size: 11px; line-height: 1.45; }
+    .hud-error { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; background: #111317; color: #fbbf24; z-index: 900; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div id="hud" class="hud">
+    <div class="hud-title"><span class="hud-dot"></span><span id="hud-name">%s</span></div>
+    <div id="hud-meta" class="hud-meta">Initializing Mappls live display...</div>
+  </div>
+  <div id="error-box" class="hud-error"></div>
+  <script>
+    (function () {
+      var initialState = %s;
+      var currentState = initialState;
+      var mapInstance = null;
+      var activeOverlayId = null;
+
+      function resolveGLMap(map) {
+        if (!map) return null;
+        if (typeof map.addSource === "function" && typeof map.addLayer === "function") return map;
+        if (map.map && typeof map.map.addSource === "function" && typeof map.map.addLayer === "function") return map.map;
+        return null;
+      }
+
+      function showError(msg) {
+        var box = document.getElementById("error-box");
+        box.textContent = msg;
+        box.style.display = "flex";
+        document.getElementById("hud-meta").textContent = msg;
+      }
+
+      function updateHud(state) {
+        var nameEl = document.getElementById("hud-name");
+        var metaEl = document.getElementById("hud-meta");
+        var bl = state.base_layer || {};
+        var disp = state.display || {};
+        nameEl.textContent = bl.name || state.base_layer_id || "Base Layer";
+        metaEl.textContent = "Mode: " + (disp.mode || "mappls_vector") + " · Provider: " + (disp.provider || "mappls") + " · Zoom: " + (disp.zoom || 12);
+      }
+
+      function syncOverlay(state) {
+        var gl = resolveGLMap(mapInstance);
+        if (!gl) return;
+        if (activeOverlayId) {
+          try { if (gl.getLayer(activeOverlayId)) gl.removeLayer(activeOverlayId); } catch (e) {}
+          try { if (gl.getSource(activeOverlayId)) gl.removeSource(activeOverlayId); } catch (e) {}
+          activeOverlayId = null;
+        }
+        var disp = state.display || {};
+        var ov = disp.overlay;
+        if (!ov || !Array.isArray(ov.tiles) || ov.tiles.length === 0) return;
+        var srcId = ov.id || "live-overlay";
+        try {
+          gl.addSource(srcId, {
+            type: "raster",
+            tiles: ov.tiles,
+            tileSize: ov.tile_size || 256,
+            minzoom: ov.min_zoom || 0,
+            maxzoom: ov.max_zoom || 22
+          });
+          gl.addLayer({
+            id: srcId,
+            type: "raster",
+            source: srcId,
+            layout: { visibility: disp.visible === false ? "none" : "visible" },
+            paint: { "raster-opacity": typeof disp.opacity === "number" ? disp.opacity : 1.0 }
+          });
+          activeOverlayId = srcId;
+        } catch (e) {}
+      }
+
+      function initMap(state) {
+        updateHud(state);
+        var mapplsCfg = state.mappls || {};
+        if (!mapplsCfg.sdk_script_url) {
+          showError(mapplsCfg.mappls_error || "Mappls SDK key is not configured on backend.");
+          return;
+        }
+        var script = document.createElement("script");
+        script.src = mapplsCfg.sdk_script_url;
+        script.async = true;
+        script.onload = function () {
+          if (!window.mappls || typeof window.mappls.Map !== "function") {
+            showError("Mappls SDK loaded, but mappls.Map is unavailable. Check SDK key.");
+            return;
+          }
+          var disp = state.display || {};
+          var center = disp.center || { lat: 23.1765, lng: 75.7885 };
+          mapInstance = new window.mappls.Map("map", {
+            center: { lat: Number(center.lat), lng: Number(center.lng) },
+            zoom: Number(disp.zoom || 12),
+            geolocation: false
+          });
+          var onReady = function () { syncOverlay(currentState); };
+          if (typeof mapInstance.addListener === "function") {
+            mapInstance.addListener("load", onReady);
+          } else if (typeof mapInstance.on === "function") {
+            mapInstance.on("load", onReady);
+          }
+          setTimeout(onReady, 2500);
+        };
+        script.onerror = function () {
+          showError("Failed to load Mappls Web Maps SDK v3.0. Check SDK key or network.");
+        };
+        document.head.appendChild(script);
+      }
+
+      initMap(initialState);
+
+      if (initialState.workspace_id && initialState.endpoints && initialState.endpoints.json_url) {
+        setInterval(function () {
+          fetch(initialState.endpoints.json_url)
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (payload) {
+              var next = payload && payload.data && payload.data.live_map ? payload.data.live_map : null;
+              if (!next) return;
+              var changed = next.base_layer_id !== currentState.base_layer_id ||
+                next.opacity !== currentState.opacity ||
+                next.visible !== currentState.visible;
+              if (changed) {
+                currentState = next;
+                updateHud(next);
+                syncOverlay(next);
+                if (mapInstance && typeof mapInstance.setCenter === "function" && next.display && next.display.center) {
+                  try { mapInstance.setCenter(next.display.center); } catch (e) {}
+                }
+                if (mapInstance && typeof mapInstance.setZoom === "function" && next.display && next.display.zoom) {
+                  try { mapInstance.setZoom(next.display.zoom); } catch (e) {}
+                }
+              }
+            })
+            .catch(function () {});
+        }, 5000);
+      }
+    })();
+  </script>
+</body>
+</html>`, escapedTitle, escapedLayerName, string(payloadBytes))
 }

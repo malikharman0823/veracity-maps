@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,5 +180,100 @@ func TestStandaloneLocalTileExportDoesNotRequireAccount(t *testing.T) {
 	}
 	if response.StatusCode != http.StatusBadRequest || result.Error.Code == "UNAUTHORIZED" {
 		t.Fatalf("empty export should reach dataset validation, got %d %q", response.StatusCode, result.Error.Code)
+	}
+}
+
+func TestStandaloneLiveMapDisplayAPI(t *testing.T) {
+	server, repo, _ := standaloneServer(t)
+	sid := repo.CreateSession().ID
+
+	// 1. Select Mappls + Ujjain CCTV on the workspace
+	putReq, _ := http.NewRequest(
+		http.MethodPut,
+		server.URL+"/api/workspaces/"+sid+"/base-layer",
+		bytes.NewBufferString(`{"base_layer_id":"mappls_ujjain_cctv","opacity":0.8,"visibility":true}`),
+	)
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := server.Client().Do(putReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("select workspace base layer status=%d, want 200", putResp.StatusCode)
+	}
+
+	// 2. Fetch workspace live-map JSON and verify it reflects Mappls + Ujjain CCTV
+	liveResp, err := server.Client().Get(server.URL + "/api/workspaces/" + sid + "/base-layer/live-map")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer liveResp.Body.Close()
+	if liveResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET live-map status=%d, want 200", liveResp.StatusCode)
+	}
+	var livePayload struct {
+		Data struct {
+			LiveMap struct {
+				WorkspaceID string  `json:"workspace_id"`
+				BaseLayerID string  `json:"base_layer_id"`
+				Opacity     float64 `json:"opacity"`
+				Visible     bool    `json:"visible"`
+				Display     struct {
+					Mode    string `json:"mode"`
+					Overlay *struct {
+						SourceType string   `json:"source_type"`
+						Tiles      []string `json:"tiles"`
+					} `json:"overlay"`
+				} `json:"display"`
+				Endpoints struct {
+					JSONURL string `json:"json_url"`
+					ViewURL string `json:"view_url"`
+				} `json:"endpoints"`
+			} `json:"live_map"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(liveResp.Body).Decode(&livePayload); err != nil {
+		t.Fatal(err)
+	}
+	lm := livePayload.Data.LiveMap
+	if lm.WorkspaceID != sid || lm.BaseLayerID != "mappls_ujjain_cctv" {
+		t.Fatalf("unexpected live_map workspace/base_layer: %+v", lm)
+	}
+	if lm.Opacity != 0.8 || !lm.Visible || lm.Display.Mode != "mappls_composite" {
+		t.Fatalf("unexpected live_map display state: %+v", lm)
+	}
+	if lm.Display.Overlay == nil || lm.Display.Overlay.SourceType != "wms" {
+		t.Fatalf("expected wms overlay in live_map: %+v", lm.Display.Overlay)
+	}
+
+	// 3. Fetch HTML live-map view
+	viewResp, err := server.Client().Get(server.URL + "/api/workspaces/" + sid + "/base-layer/live-map/view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewResp.Body.Close()
+	if viewResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET live-map/view status=%d, want 200", viewResp.StatusCode)
+	}
+	if ct := viewResp.Header.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("expected text/html content-type, got %q", ct)
+	}
+	htmlBytes, err := io.ReadAll(viewResp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(htmlBytes), "Mappls + Ujjain CCTV") || !strings.Contains(string(htmlBytes), "window.mappls.Map") {
+		t.Fatalf("expected live Mappls HTML to contain selected base layer name and mappls.Map init")
+	}
+
+	// 4. Direct base-layer live-map endpoint
+	directResp, err := server.Client().Get(server.URL + "/api/base-layers/uscl_kumbh_mela/live-map")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directResp.Body.Close()
+	if directResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/base-layers/uscl_kumbh_mela/live-map status=%d, want 200", directResp.StatusCode)
 	}
 }

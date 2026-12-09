@@ -24,6 +24,8 @@ export default function MapplsCompositeLayer({
 }) {
   const containerRef = useRef(null)
   const instanceRef = useRef(null)
+  const maplibreMapRef = useRef(maplibreMap)
+  maplibreMapRef.current = maplibreMap
   const includeWMS = provider === "mappls_ujjain_cctv"
 
   useEffect(() => {
@@ -49,14 +51,26 @@ export default function MapplsCompositeLayer({
       wmsVisible,
       fallbackGLMap: maplibreMap,
     })
-      .then((inst) => {
+      .then(async (inst) => {
         if (cancelled) {
           inst.destroy()
           return
         }
         instanceRef.current = inst
-        if (maplibreMap) {
-          syncMapplsCameraFromMapLibre(inst.map, maplibreMap)
+        const latestGLMap = maplibreMapRef.current
+        if (latestGLMap) {
+          syncMapplsCameraFromMapLibre(inst.map, latestGLMap)
+          if (includeWMS && inst.wmsStatus === "error") {
+            const res = await inst.reloadWms({ wmsOpacity, wmsVisible, fallbackGLMap: latestGLMap })
+            if (cancelled) return
+            onStatusChange?.({
+              sdkStatus: "ready",
+              wmsStatus: res?.error ? "error" : "ready",
+              error: null,
+              wmsError: res?.error || null,
+            })
+            return
+          }
         }
         onStatusChange?.({
           sdkStatus: "ready",

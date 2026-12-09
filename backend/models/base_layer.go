@@ -143,11 +143,17 @@ type BaseLayerPreviewResponse struct {
 	ID              string                 `json:"id"`
 	Name            string                 `json:"name"`
 	Description     string                 `json:"description"`
+	Provider        string                 `json:"provider,omitempty"`
 	SourceType      string                 `json:"source_type"`
 	SourceCRS       string                 `json:"source_crs"`
+	TileURL         string                 `json:"tile_url,omitempty"`
+	TileFormat      string                 `json:"tile_format,omitempty"`
+	TileSize        int                    `json:"tile_size,omitempty"`
+	TileScheme      string                 `json:"tile_scheme,omitempty"`
 	Extent          []float64              `json:"extent,omitempty"`
 	PreviewURL      string                 `json:"preview_url,omitempty"`
 	RenderingSource map[string]interface{} `json:"rendering_source,omitempty"`
+	APIConfig       map[string]interface{} `json:"api_config,omitempty"`
 	Status          string                 `json:"status"`
 	IsDefault       bool                   `json:"is_default"`
 }
@@ -184,119 +190,53 @@ type UpdateMapViewRequest struct {
 	StyleConfiguration map[string]interface{} `json:"style_configuration,omitempty"`
 }
 
-// LinkAnalyzeRequest is the input for POST /api/base-layers/links/analyze.
-type LinkAnalyzeRequest struct {
-	URL               string            `json:"url"`
-	SourceBaseLayerID string            `json:"source_base_layer_id,omitempty"`
-	Credentials       map[string]string `json:"credentials,omitempty"`
+// LiveMapOverlayConfig describes a raster/WMS overlay rendered inside Mappls for the selected base layer.
+type LiveMapOverlayConfig struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Type       string    `json:"type"`
+	SourceType string    `json:"source_type"`
+	Tiles      []string  `json:"tiles"`
+	TileSize   int       `json:"tile_size"`
+	MinZoom    int       `json:"min_zoom"`
+	MaxZoom    int       `json:"max_zoom"`
+	Opacity    float64   `json:"opacity"`
+	Visible    bool      `json:"visible"`
+	Bounds     []float64 `json:"bounds,omitempty"`
 }
 
-// LinkLayerOption describes a layer discovered from WMTS/WMS GetCapabilities or URL parameters.
-type LinkLayerOption struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	Title          string    `json:"title,omitempty"`
-	Abstract       string    `json:"abstract,omitempty"`
-	CRS            []string  `json:"crs,omitempty"`
-	Formats        []string  `json:"formats,omitempty"`
-	Styles         []string  `json:"styles,omitempty"`
-	TileMatrixSets []string  `json:"tile_matrix_sets,omitempty"`
-	Bounds         []float64 `json:"bounds,omitempty"`
+// LiveMapDisplayConfig captures the resolved Mappls viewport and layer composition.
+type LiveMapDisplayConfig struct {
+	Mode     string                `json:"mode"`
+	Provider string                `json:"provider"`
+	Center   map[string]float64    `json:"center"`
+	Zoom     float64               `json:"zoom"`
+	Bounds   []float64             `json:"bounds,omitempty"`
+	Visible  bool                  `json:"visible"`
+	Opacity  float64               `json:"opacity"`
+	Overlay  *LiveMapOverlayConfig `json:"overlay,omitempty"`
 }
 
-// LinkTileMatrixSet describes a WMTS TileMatrixSet discovered from GetCapabilities.
-type LinkTileMatrixSet struct {
-	Identifier   string   `json:"identifier"`
-	SupportedCRS string   `json:"supported_crs,omitempty"`
-	MinZoom      *int     `json:"min_zoom,omitempty"`
-	MaxZoom      *int     `json:"max_zoom,omitempty"`
-	MatrixIDs    []string `json:"matrix_ids,omitempty"`
+// LiveMapEndpoints provides URLs for consuming the live Mappls display API.
+type LiveMapEndpoints struct {
+	JSONURL            string `json:"json_url"`
+	ViewURL            string `json:"view_url"`
+	SDKConfigURL       string `json:"sdk_config_url"`
+	ArcGISMapServerURL string `json:"arcgis_mapserver_url"`
+	ArcGISTileURL      string `json:"arcgis_tile_url"`
 }
 
-// LinkAnalysisResult is returned by POST /api/base-layers/links/analyze.
-type LinkAnalysisResult struct {
-	SourceType          string              `json:"source_type"`
-	NormalizedURL       string              `json:"normalized_url"`
-	CapabilitiesURL     string              `json:"capabilities_url,omitempty"`
-	DefaultName         string              `json:"default_name"`
-	SupportedFormats    []string            `json:"supported_formats,omitempty"`
-	Layers              []LinkLayerOption   `json:"layers,omitempty"`
-	TileMatrixSets      []LinkTileMatrixSet `json:"tile_matrix_sets,omitempty"`
-	SupportedCRS        []string            `json:"supported_crs,omitempty"`
-	MinZoom             *int                `json:"min_zoom,omitempty"`
-	MaxZoom             *int                `json:"max_zoom,omitempty"`
-	Bounds              []float64           `json:"bounds,omitempty"`
-	RequiredParameters  []string            `json:"required_parameters,omitempty"`
-	Placeholders        []string            `json:"placeholders,omitempty"`
-	UnresolvedVariables []string            `json:"unresolved_variables,omitempty"`
-	RequiresAuth        bool                `json:"requires_auth"`
-	AuthHint            string              `json:"auth_hint,omitempty"`
-	ProbeStatus         int                 `json:"probe_status,omitempty"`
-	ProbeContentType    string              `json:"probe_content_type,omitempty"`
-	ProbeReachable      bool                `json:"probe_reachable"`
-	Warnings            []string            `json:"warnings,omitempty"`
-}
-
-// LinkValidateRequest is the input for POST /api/base-layers/links/validate.
-type LinkValidateRequest struct {
-	URL               string            `json:"url"`
-	SourceBaseLayerID string            `json:"source_base_layer_id,omitempty"`
-	SourceType        string            `json:"source_type,omitempty"`
-	LayerName         string            `json:"layer_name,omitempty"`
-	TileMatrixSet     string            `json:"tile_matrix_set,omitempty"`
-	Format            string            `json:"format,omitempty"`
-	CRS               string            `json:"crs,omitempty"`
-	MinZoom           *int              `json:"min_zoom,omitempty"`
-	MaxZoom           *int              `json:"max_zoom,omitempty"`
-	Bounds            []float64         `json:"bounds,omitempty"`
-	Credentials       map[string]string `json:"credentials,omitempty"`
-}
-
-// LinkValidationResult is returned by POST /api/base-layers/links/validate.
-type LinkValidationResult struct {
-	IsValid             bool     `json:"is_valid"`
-	SourceType          string   `json:"source_type"`
-	HTTPStatus          int      `json:"http_status,omitempty"`
-	ContentType         string   `json:"content_type,omitempty"`
-	ImageWidth          int      `json:"image_width,omitempty"`
-	ImageHeight         int      `json:"image_height,omitempty"`
-	RequiresAuth        bool     `json:"requires_auth"`
-	UnresolvedVariables []string `json:"unresolved_variables,omitempty"`
-	CredentialKeys      []string `json:"credential_keys,omitempty"`
-	PreviewToken        string   `json:"preview_token,omitempty"`
-	Error               string   `json:"error,omitempty"`
-	Warnings            []string `json:"warnings,omitempty"`
-}
-
-// LinkRegisterRequest is the input for POST /api/base-layers/links.
-type LinkRegisterRequest struct {
-	URL                    string            `json:"url"`
-	SourceBaseLayerID      string            `json:"source_base_layer_id,omitempty"`
-	Name                   string            `json:"name,omitempty"`
-	Description            string            `json:"description,omitempty"`
-	SourceType             string            `json:"source_type,omitempty"`
-	LayerName              string            `json:"layer_name,omitempty"`
-	TileMatrixSet          string            `json:"tile_matrix_set,omitempty"`
-	Format                 string            `json:"format,omitempty"`
-	CRS                    string            `json:"crs,omitempty"`
-	MinZoom                *int              `json:"min_zoom,omitempty"`
-	MaxZoom                *int              `json:"max_zoom,omitempty"`
-	Bounds                 []float64         `json:"bounds,omitempty"`
-	Credentials            map[string]string `json:"credentials,omitempty"`
-	PreviewToken           string            `json:"preview_token,omitempty"`
-	RefreshIntervalSeconds int               `json:"refresh_interval_seconds,omitempty"`
-}
-
-// LinkRefreshStatus reports the conditional revalidation and cache state of a registered link base layer.
-type LinkRefreshStatus struct {
-	BaseLayerID    string     `json:"base_layer_id"`
-	Status         string     `json:"status"` // "idle" | "checking" | "updated" | "unchanged" | "error"
-	HasChanges     bool       `json:"has_changes"`
-	RefreshVersion int        `json:"refresh_version"`
-	CachedTiles    int        `json:"cached_tiles"`
-	ETag           string     `json:"etag,omitempty"`
-	LastModified   string     `json:"last_modified,omitempty"`
-	LastCheckedAt  *time.Time `json:"last_checked_at,omitempty"`
-	LastUpdatedAt  *time.Time `json:"last_updated_at,omitempty"`
-	Error          string     `json:"error,omitempty"`
+// LiveMapDisplayResponse is returned by GET /api/workspaces/:id/base-layer/live-map and GET /api/base-layers/:id/live-map.
+type LiveMapDisplayResponse struct {
+	WorkspaceID string                 `json:"workspace_id,omitempty"`
+	BaseLayerID string                 `json:"base_layer_id"`
+	SelectedAt  *time.Time             `json:"selected_at,omitempty"`
+	Visible     bool                   `json:"visible"`
+	Opacity     float64                `json:"opacity"`
+	BaseLayer   *BaseLayer             `json:"base_layer"`
+	Mappls      interface{}            `json:"mappls"`
+	Display     LiveMapDisplayConfig   `json:"display"`
+	APIConfig   map[string]interface{} `json:"api_config,omitempty"`
+	Endpoints   LiveMapEndpoints       `json:"endpoints"`
+	GeneratedAt time.Time              `json:"generated_at"`
 }

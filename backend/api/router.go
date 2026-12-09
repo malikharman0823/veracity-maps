@@ -502,32 +502,8 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			rt.baseLayerH.MapplsSDKConfig(w, r)
 			return
 		}
-		if path == "/api/base-layers/links/analyze" {
-			rt.baseLayerH.AnalyzeLink(w, r, requestUserID(r))
-			return
-		}
-		if path == "/api/base-layers/links/validate" {
-			rt.baseLayerH.ValidateLink(w, r, requestUserID(r))
-			return
-		}
-		if path == "/api/base-layers/links" {
-			rt.baseLayerH.RegisterLink(w, r, requestUserID(r))
-			return
-		}
-		if path == "/api/base-layers/events" {
-			rt.baseLayerH.LinkEventsSSE(w, r)
-			return
-		}
 		sub := strings.TrimPrefix(path, "/api/base-layers/")
 		parts := strings.Split(sub, "/")
-		if len(parts) == 7 && parts[0] == "links" && parts[1] == "preview" && parts[2] != "" && parts[3] == "tiles" {
-			rt.baseLayerH.ProxyLinkTile(w, r, requestUserID(r), parts[2], parts[4], parts[5], parts[6])
-			return
-		}
-		if len(parts) == 5 && parts[0] != "" && parts[1] == "tiles" {
-			rt.baseLayerH.ProxyLinkTile(w, r, requestUserID(r), parts[0], parts[2], parts[3], parts[4])
-			return
-		}
 		if len(parts) == 1 && parts[0] != "" {
 			rt.baseLayerH.BaseLayerItem(w, r, requestUserID(r), parts[0])
 			return
@@ -540,12 +516,6 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			case "validate":
 				rt.baseLayerH.ValidateBaseLayer(w, r, requestUserID(r), parts[0])
 				return
-			case "refresh":
-				rt.baseLayerH.RefreshLink(w, r, requestUserID(r), parts[0])
-				return
-			case "refresh-status":
-				rt.baseLayerH.LinkRefreshStatus(w, r, requestUserID(r), parts[0])
-				return
 			case "sdk-config":
 				if parts[0] == "mappls" {
 					rt.baseLayerH.MapplsSDKConfig(w, r)
@@ -556,7 +526,14 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 					rt.baseLayerH.MapplsUjjainWMSTile(w, r)
 					return
 				}
+			case "live-map":
+				rt.baseLayerH.BaseLayerLiveMap(w, r, requestUserID(r), parts[0])
+				return
 			}
+		}
+		if len(parts) == 3 && parts[0] != "" && parts[1] == "live-map" && parts[2] == "view" {
+			rt.baseLayerH.BaseLayerLiveMapView(w, r, requestUserID(r), parts[0])
+			return
 		}
 		models.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Base layer endpoint not found", nil, nil)
 		return
@@ -588,9 +565,30 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 
 		switch parts[1] {
 		case "base-layer":
-			if len(parts) == 2 && rt.baseLayerH != nil {
-				rt.baseLayerH.WorkspaceBaseLayer(w, r, requestUserID(r), wsID)
-				return
+			if rt.baseLayerH != nil {
+				if len(parts) == 2 {
+					rt.baseLayerH.WorkspaceBaseLayer(w, r, requestUserID(r), wsID)
+					return
+				}
+				if len(parts) == 3 && parts[2] == "live-map" {
+					rt.baseLayerH.WorkspaceLiveMap(w, r, requestUserID(r), wsID)
+					return
+				}
+				if len(parts) == 4 && parts[2] == "live-map" && parts[3] == "view" {
+					rt.baseLayerH.WorkspaceLiveMapView(w, r, requestUserID(r), wsID)
+					return
+				}
+			}
+		case "live-map":
+			if rt.baseLayerH != nil {
+				if len(parts) == 2 {
+					rt.baseLayerH.WorkspaceLiveMap(w, r, requestUserID(r), wsID)
+					return
+				}
+				if len(parts) == 3 && parts[2] == "view" {
+					rt.baseLayerH.WorkspaceLiveMapView(w, r, requestUserID(r), wsID)
+					return
+				}
 			}
 		case "map-view":
 			if len(parts) == 2 && rt.baseLayerH != nil {
