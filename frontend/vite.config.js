@@ -45,16 +45,39 @@ export default defineConfig(({ mode }) => {
     define,
     server: {
       host: true,
-      proxy: {
-        "/api": {
-          target: "http://127.0.0.1:8000",
-          changeOrigin: false,
-        },
-        "/arcgis": {
-          target: "http://127.0.0.1:8000",
-          changeOrigin: false,
-        },
-      },
+      proxy: Object.fromEntries(
+        [
+          "/api",
+          "/arcgis",
+          "/sessions",
+          "/datasets",
+          "/upload",
+          "/icons",
+          "/icon-points",
+          "/buildings",
+          "/map-projects",
+          "/maps",
+          "/export",
+          "/health",
+          "/basemap",
+          "/shared",
+        ].map((prefix) => [
+          prefix,
+          {
+            target: "http://127.0.0.1:8000",
+            changeOrigin: false,
+            ...(prefix === "/shared"
+              ? {
+                  bypass(req) {
+                    if (req.headers?.accept?.includes("text/html")) {
+                      return req.url
+                    }
+                  },
+                }
+              : {}),
+          },
+        ])
+      ),
     },
     build: {
       // MapLibre is intentionally kept as a lazy map chunk. The stricter,

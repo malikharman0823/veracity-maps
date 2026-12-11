@@ -343,20 +343,9 @@ export default function LandingPage() {
             <div className="flex items-center gap-3">
               <Link
                 to="/import"
-                className="px-4 py-2 text-[14px] font-medium border transition-opacity hover:opacity-85"
-                style={{
-                  backgroundColor: "var(--lp-btn-bg)",
-                  color: "var(--lp-btn-label)",
-                  borderColor: "var(--lp-hairline)",
-                }}
-              >
-                Import Dataset
-              </Link>
-              <Link
-                to="/workspace"
                 className="px-4 py-2 text-[14px] font-semibold bg-[#05fa6f] text-[#040404] border border-[#05fa6f] transition-opacity hover:opacity-90"
               >
-                Open Workspace
+                Import Dataset
               </Link>
             </div>
           </div>
@@ -384,10 +373,10 @@ export default function LandingPage() {
           <div className="flex flex-wrap items-center justify-between gap-6 mb-12">
             <div className="flex flex-wrap items-center gap-3">
               <Link
-                to="/workspace"
+                to="/import"
                 className="px-5 py-3 text-[15px] font-semibold bg-[#05fa6f] text-[#040404] border border-[#05fa6f] transition-opacity hover:opacity-90"
               >
-                Open Map Workspace
+                Import Dataset
               </Link>
               <a
                 href="#guide"
@@ -827,19 +816,8 @@ export default function LandingPage() {
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3">
               <Link
-                to="/workspace"
-                className="px-6 py-3 text-[15px] font-semibold bg-[#05fa6f] text-[#040404] border border-[#05fa6f] transition-opacity hover:opacity-90"
-              >
-                Open Map Workspace
-              </Link>
-              <Link
                 to="/import"
-                className="px-6 py-3 text-[15px] font-medium border transition-opacity hover:opacity-85"
-                style={{
-                  backgroundColor: "var(--lp-btn-bg)",
-                  color: "var(--lp-btn-label)",
-                  borderColor: "var(--lp-hairline)",
-                }}
+                className="px-6 py-3 text-[15px] font-semibold bg-[#05fa6f] text-[#040404] border border-[#05fa6f] transition-opacity hover:opacity-90"
               >
                 Import Dataset
               </Link>

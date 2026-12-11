@@ -20,29 +20,37 @@ export const BASEMAP_ATTRIBUTION =
   import.meta.env.VITE_BASEMAP_ATTRIBUTION || "© OpenStreetMap contributors"
 
 export const SESSION_STORAGE_KEY = "veracity_maps_active_session_id"
+export const SESSION_SECRET_STORAGE_KEY = "veracity_maps_active_session_secret"
+
 export function getActiveSessionId() {
   try {
-    return (
-      sessionStorage.getItem(SESSION_STORAGE_KEY) ||
-      localStorage.getItem(SESSION_STORAGE_KEY) ||
-      null
-    )
+    return sessionStorage.getItem(SESSION_STORAGE_KEY) || null
   } catch {
     return null
   }
 }
 
-export function setActiveSessionId(sessionId) {
+export function getActiveSessionSecret() {
+  try {
+    return sessionStorage.getItem(SESSION_SECRET_STORAGE_KEY) || null
+  } catch {
+    return null
+  }
+}
+
+export function setActiveSessionId(sessionId, sessionSecret = undefined) {
   try {
     if (sessionId) {
       sessionStorage.setItem(SESSION_STORAGE_KEY, sessionId)
-      localStorage.setItem(SESSION_STORAGE_KEY, sessionId)
+      if (typeof sessionSecret === "string" && sessionSecret) {
+        sessionStorage.setItem(SESSION_SECRET_STORAGE_KEY, sessionSecret)
+      }
     } else {
       sessionStorage.removeItem(SESSION_STORAGE_KEY)
-      localStorage.removeItem(SESSION_STORAGE_KEY)
+      sessionStorage.removeItem(SESSION_SECRET_STORAGE_KEY)
     }
   } catch {
-    // Local storage access error fallback
+    // Session storage access error fallback
   }
 }
 
@@ -58,6 +66,10 @@ client.interceptors.request.use((config) => {
   const sid = getActiveSessionId()
   if (sid) {
     config.headers["X-Session-ID"] = sid
+  }
+  const secret = getActiveSessionSecret()
+  if (secret) {
+    config.headers["X-Session-Secret"] = secret
   }
   return config
 })
@@ -82,9 +94,72 @@ export async function createSession() {
   const response = await client.post("/sessions")
   const data = response.data.data
   if (data?.session_id) {
-    setActiveSessionId(data.session_id)
+    setActiveSessionId(data.session_id, data.session_secret)
   }
   return data
+}
+
+export async function getSessionStatus() {
+  const sid = getActiveSessionId()
+  if (!sid) return null
+  const response = await client.get("/api/sessions/status")
+  return response.data.data
+}
+
+export async function sendSessionHeartbeat() {
+  const sid = getActiveSessionId()
+  if (!sid) return null
+  const response = await client.post("/api/sessions/heartbeat")
+  return response.data.data
+}
+
+export function closeSessionBeacon() {
+  const sid = getActiveSessionId()
+  const sec = getActiveSessionSecret()
+  if (!sid || typeof navigator === "undefined" || typeof navigator.sendBeacon !== "function") {
+    return false
+  }
+  const url = `${API_URL}/api/sessions/close`
+  const blob = new Blob(
+    [JSON.stringify({ session_id: sid, session_secret: sec || "" })],
+    { type: "application/json" }
+  )
+  return navigator.sendBeacon(url, blob)
+}
+
+export async function clearSessionWorkspace() {
+  const response = await client.delete("/api/sessions/clear")
+  clearActiveSessionId()
+  return response.data.data
+}
+
+export async function publishUnifiedMap(sessionId, payload = {}) {
+  const sid = sessionId || getActiveSessionId()
+  const response = await client.post(`/api/sessions/${encodeURIComponent(sid)}/maps/publish`, payload)
+  return response.data.data
+}
+
+export async function listUnifiedPublications(sessionId) {
+  const sid = sessionId || getActiveSessionId()
+  const response = await client.get(`/api/sessions/${encodeURIComponent(sid)}/maps/publish`)
+  return response.data.data
+}
+
+export async function revokeUnifiedPublication(sessionId, mapId) {
+  const sid = sessionId || getActiveSessionId()
+  const response = await client.delete(
+    `/api/sessions/${encodeURIComponent(sid)}/maps/${encodeURIComponent(mapId)}/publish`
+  )
+  return response.data.data
+}
+
+export async function getUnifiedSharedMap(token) {
+  const response = await client.get(`/api/shared/maps/${encodeURIComponent(token)}`)
+  return response.data.data
+}
+
+export function getUnifiedSharedMapStyleUrl(token) {
+  return `${API_URL}/api/shared/maps/${encodeURIComponent(token)}/style.json`
 }
 
 export async function getSession(sessionId) {

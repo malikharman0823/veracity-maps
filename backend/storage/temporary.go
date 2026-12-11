@@ -222,3 +222,47 @@ func CopyTree(src, dst string) error {
 		return CopyFile(path, target)
 	})
 }
+
+// EnsureSessionWorkspaceDirs initializes the isolated session directory hierarchy.
+func (sm *StorageManager) EnsureSessionWorkspaceDirs(sessionID string) error {
+	if sm == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	root := sm.GetSessionDir(sessionID)
+	subdirs := []string{
+		filepath.Join(root, "uploads", "original"),
+		filepath.Join(root, "uploads", "extracted"),
+		filepath.Join(root, "imports", "raster"),
+		filepath.Join(root, "imports", "vector"),
+		filepath.Join(root, "imports", "pdf"),
+		filepath.Join(root, "imports", "cad"),
+		filepath.Join(root, "processed", "georeferenced"),
+		filepath.Join(root, "processed", "tiles"),
+		filepath.Join(root, "processed", "exports"),
+		filepath.Join(root, "layers"),
+	}
+	for _, dir := range subdirs {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return fmt.Errorf("create session workspace dir %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// CalculateDirSize returns the total byte size of all files under root.
+func CalculateDirSize(root string) int64 {
+	if strings.TrimSpace(root) == "" {
+		return 0
+	}
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return nil
+		}
+		if info, infoErr := entry.Info(); infoErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}

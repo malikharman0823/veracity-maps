@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/malikharman0823/veracity-maps/functions/auth"
 	"github.com/malikharman0823/veracity-maps/functions/baselayers"
@@ -27,30 +28,36 @@ import (
 )
 
 type Router struct {
-	temporary       *temporaryWorkspaceState
-	standalone      bool
-	storage         *storage.StorageManager
-	maxRequestBytes int64
-	overlayDatasets *services.DatasetService
-	localExportH    *publish.Handler
-	repo            *repository.SessionRepository
-	authRepo        repository.AuthRepo
-	projRepo        *repository.ProjectRepository
-	middleware      *Middleware
-	uploadH         *upload.Handler
-	datasetsH       *datasets.Handler
-	georefH         *georeference.Handler
-	exportH         *export.Handler
-	authH           *auth.Handler
-	projectsH       *projects.Handler
-	profileH        *profile.Handler
-	mapsH           *maps.Handler
-	gisH            *gis.Handler
-	procH           *processing.Handler
-	terrainH        *terrain.Handler
-	baseLayerH      *baselayers.Handler
-	wsRegH          *workspaceregistry.Handler
-	publishH        *publish.Handler
+	temporary                *temporaryWorkspaceState
+	standalone               bool
+	storage                  *storage.StorageManager
+	publishedDir             string
+	sessionIdleTimeout       time.Duration
+	sessionMaxLifetime       time.Duration
+	sessionHeartbeatInterval time.Duration
+	sessionReattachGrace     time.Duration
+	maxRequestBytes          int64
+	overlayDatasets          *services.DatasetService
+	localExportH             *publish.Handler
+	repo                     *repository.SessionRepository
+	authRepo                 repository.AuthRepo
+	projRepo                 *repository.ProjectRepository
+	middleware               *Middleware
+	uploadH                  *upload.Handler
+	datasetsH                *datasets.Handler
+	georefH                  *georeference.Handler
+	exportH                  *export.Handler
+	authH                    *auth.Handler
+	projectsH                *projects.Handler
+	profileH                 *profile.Handler
+	mapsH                    *maps.Handler
+	gisH                     *gis.Handler
+	procH                    *processing.Handler
+	terrainH                 *terrain.Handler
+	baseLayerH               *baselayers.Handler
+	wsRegH                   *workspaceregistry.Handler
+	publishH                 *publish.Handler
+	unifiedPub               *services.UnifiedPublishService
 }
 
 func (rt *Router) SetPublishHandler(ph *publish.Handler) {
@@ -1078,32 +1085,59 @@ func (rt *Router) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.Method == http.MethodPost {
-			sess := rt.repo.CreateSession()
+			ttl := rt.sessionIdleTimeout
+			if ttl <= 0 {
+				ttl = time.Hour
+			}
+			sess, rawSecret := rt.repo.CreateSessionWithTTL(ttl)
+			if rt.storage != nil {
+				_ = rt.storage.EnsureSessionWorkspaceDirs(sess.ID)
+			}
+			hbSec := int(rt.sessionHeartbeatInterval.Seconds())
+			if hbSec <= 0 {
+				hbSec = 30
+			}
+			graceSec := int(rt.sessionReattachGrace.Seconds())
+			if graceSec < 0 {
+				graceSec = 15
+			}
 			w.Header().Set("X-Session-ID", sess.ID)
 			models.WriteJSON(w, http.StatusCreated, map[string]interface{}{
-				"session_id": sess.ID,
-				"created_at": sess.CreatedAt,
+				"session_id":                 sess.ID,
+				"session_secret":             rawSecret,
+				"status":                     sess.Status,
+				"created_at":                 sess.CreatedAt,
+				"last_active_at":             sess.LastActiveAt,
+				"expires_at":                 sess.ExpiresAt,
+				"heartbeat_interval_seconds": hbSec,
+				"reattach_grace_seconds":     graceSec,
 			})
 			return
 		}
 	}
 
-	if path == "/sessions/current" {
-		sid := GetSessionID(r)
-		if sid == "" {
-			models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "No active session ID provided", nil, nil)
-			return
-		}
-		sess, err := rt.repo.GetSession(sid)
-		if err != nil {
-			models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found", nil, nil)
-			return
-		}
-		models.WriteJSON(w, http.StatusOK, map[string]interface{}{
-			"session_id":     sess.ID,
-			"created_at":     sess.CreatedAt,
-			"last_active_at": sess.LastActiveAt,
-		})
+	if path == "/sessions/current" || path == "/api/sessions/current" {
+		rt.handleSessionCurrent(w, r)
+		return
+	}
+
+	if path == "/sessions/status" || path == "/api/sessions/status" {
+		rt.handleSessionStatus(w, r)
+		return
+	}
+
+	if path == "/sessions/heartbeat" || path == "/api/sessions/heartbeat" {
+		rt.handleSessionHeartbeat(w, r)
+		return
+	}
+
+	if path == "/sessions/close" || path == "/api/sessions/close" {
+		rt.handleSessionClose(w, r)
+		return
+	}
+
+	if path == "/sessions/clear" || path == "/api/sessions/clear" {
+		rt.handleSessionClear(w, r)
 		return
 	}
 

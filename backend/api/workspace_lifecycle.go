@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -49,6 +51,9 @@ func workspaceEndRequest(r *http.Request) (bool, string) {
 	}
 	if r.Method == http.MethodDelete && strings.HasPrefix(path, "/sessions/") {
 		id := strings.TrimPrefix(path, "/sessions/")
+		if id == "clear" {
+			return false, ""
+		}
 		if id == "current" {
 			return true, sid
 		}
@@ -97,10 +102,11 @@ func (rt *Router) guardTemporaryWorkspace(next http.Handler) http.Handler {
 		layerID, layerRoute := strings.CutPrefix(path, "/layers/")
 		layerDelete := r.Method == http.MethodDelete && layerRoute && layerID != "" && !strings.Contains(layerID, "/")
 		datasetDelete := r.Method == http.MethodDelete && datasetRoute && datasetID != "" && !strings.Contains(datasetID, "/")
+		isSessionClearOrClose := path == "/sessions/clear" || path == "/sessions/close"
 		if overlayWrite || layerDelete || datasetDelete {
 			rt.temporary.mu.Lock()
 			defer rt.temporary.mu.Unlock()
-		} else {
+		} else if !isSessionClearOrClose {
 			rt.temporary.mu.RLock()
 			defer rt.temporary.mu.RUnlock()
 		}
@@ -110,8 +116,239 @@ func (rt *Router) guardTemporaryWorkspace(next http.Handler) http.Handler {
 				models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Workspace is missing or expired", nil, nil)
 				return
 			}
+			if sec := GetSessionSecret(r); sec != "" && rt.repo.HasSessionSecret(sid) && !rt.repo.ValidateSessionSecret(sid, sec) {
+				models.WriteError(w, http.StatusForbidden, "INVALID_SESSION_CREDENTIAL", "Invalid session credential", nil, nil)
+				return
+			}
+			if sess, err := rt.repo.GetSession(sid); err == nil && sess.Status == repository.SessionStatusClosing {
+				switch path {
+				case "/sessions/heartbeat", "/sessions/current", "/sessions/status", "/sessions/close", "/sessions/clear":
+				default:
+					models.WriteError(w, http.StatusConflict, "SESSION_CLOSING", "Session is closing; reattach or create a new session", nil, nil)
+					return
+				}
+			}
 		}
 		next.ServeHTTP(w, r.WithContext(services.WithTemporaryGISWorkspace(r.Context(), GetSessionID(r))))
+	})
+}
+
+func (rt *Router) validateSessionCredential(w http.ResponseWriter, r *http.Request, sid, bodySecret string, requireSecret bool) bool {
+	if sid == "" {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "No active session ID provided", nil, nil)
+		return false
+	}
+	if _, err := rt.repo.GetSession(sid); err != nil {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found or expired", nil, nil)
+		return false
+	}
+	if !rt.repo.HasSessionSecret(sid) {
+		return true
+	}
+	sec := strings.TrimSpace(bodySecret)
+	if sec == "" {
+		sec = GetSessionSecret(r)
+	}
+	if sec == "" {
+		if requireSecret {
+			models.WriteError(w, http.StatusUnauthorized, "SESSION_CREDENTIAL_REQUIRED", "Session credential is required", nil, nil)
+			return false
+		}
+		return true
+	}
+	if !rt.repo.ValidateSessionSecret(sid, sec) {
+		models.WriteError(w, http.StatusForbidden, "INVALID_SESSION_CREDENTIAL", "Invalid session credential", nil, nil)
+		return false
+	}
+	return true
+}
+
+func (rt *Router) sessionStatusPayload(r *http.Request, sid string) (map[string]interface{}, error) {
+	activeJobs := 0
+	if rt.temporary != nil && rt.temporary.processing != nil {
+		if jobs, err := rt.temporary.processing.ListJobs(r.Context(), "standalone", sid, 100); err == nil {
+			for _, job := range jobs {
+				if job.Status == models.JobStatusQueued || job.Status == models.JobStatusValidating || job.Status == models.JobStatusRunning {
+					activeJobs++
+				}
+			}
+		}
+	}
+	var storageUsage int64
+	if rt.storage != nil {
+		storageUsage = storage.CalculateDirSize(rt.storage.GetSessionDir(sid))
+	}
+	return rt.repo.SessionStatusSnapshot(sid, activeJobs, storageUsage)
+}
+
+func (rt *Router) handleSessionCurrent(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed", nil, nil)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		rt.handleSessionClear(w, r)
+		return
+	}
+	sid := GetSessionID(r)
+	if !rt.validateSessionCredential(w, r, sid, "", false) {
+		return
+	}
+	ttl := rt.sessionIdleTimeout
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	if _, err := rt.repo.TouchHeartbeat(sid, ttl); err != nil {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found", nil, nil)
+		return
+	}
+	payload, err := rt.sessionStatusPayload(r, sid)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found", nil, nil)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, payload)
+}
+
+func (rt *Router) handleSessionStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only GET method is allowed", nil, nil)
+		return
+	}
+	sid := GetSessionID(r)
+	if !rt.validateSessionCredential(w, r, sid, "", true) {
+		return
+	}
+	payload, err := rt.sessionStatusPayload(r, sid)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found", nil, nil)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, payload)
+}
+
+func (rt *Router) handleSessionHeartbeat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is allowed", nil, nil)
+		return
+	}
+	sid := GetSessionID(r)
+	if !rt.validateSessionCredential(w, r, sid, "", true) {
+		return
+	}
+	ttl := rt.sessionIdleTimeout
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	if _, err := rt.repo.TouchHeartbeat(sid, ttl); err != nil {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found or expired", nil, nil)
+		return
+	}
+	payload, err := rt.sessionStatusPayload(r, sid)
+	if err != nil {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found", nil, nil)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, payload)
+}
+
+func (rt *Router) handleSessionClose(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only POST method is allowed", nil, nil)
+		return
+	}
+	var body struct {
+		SessionID     string `json:"session_id"`
+		SessionSecret string `json:"session_secret"`
+		Immediate     bool   `json:"immediate"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body)
+	}
+	sid := strings.TrimSpace(body.SessionID)
+	if sid == "" {
+		sid = GetSessionID(r)
+	}
+	if !rt.validateSessionCredential(w, r, sid, body.SessionSecret, true) {
+		return
+	}
+	if _, err := rt.repo.MarkSessionClosing(sid); err != nil {
+		models.WriteError(w, http.StatusNotFound, "SESSION_NOT_FOUND", "Session not found", nil, nil)
+		return
+	}
+	immediate := body.Immediate || strings.EqualFold(r.URL.Query().Get("immediate"), "true") || r.URL.Query().Get("immediate") == "1"
+	grace := rt.sessionReattachGrace
+	if immediate || grace <= 0 {
+		rt.temporary.mu.Lock()
+		err := rt.clearTemporaryWorkspace(sid)
+		rt.temporary.mu.Unlock()
+		if err != nil && !errors.Is(err, repository.ErrSessionNotFound) {
+			if errors.Is(err, services.ErrWorkspaceBusy) {
+				models.WriteJSON(w, http.StatusAccepted, map[string]interface{}{
+					"session_id": sid,
+					"status":     repository.SessionStatusClosing,
+					"closed":     true,
+				})
+				return
+			}
+			models.WriteError(w, http.StatusInternalServerError, "CLEANUP_FAILED", err.Error(), nil, nil)
+			return
+		}
+		models.WriteJSON(w, http.StatusOK, map[string]interface{}{
+			"session_id": sid,
+			"status":     repository.SessionStatusDeleted,
+			"closed":     true,
+			"deleted":    true,
+		})
+		return
+	}
+
+	time.AfterFunc(grace, func() {
+		rt.temporary.mu.Lock()
+		defer rt.temporary.mu.Unlock()
+		sess, err := rt.repo.GetSession(sid)
+		if err != nil || sess.Status != repository.SessionStatusClosing {
+			return
+		}
+		_ = rt.clearTemporaryWorkspace(sid)
+	})
+
+	models.WriteJSON(w, http.StatusAccepted, map[string]interface{}{
+		"session_id":             sid,
+		"status":                 repository.SessionStatusClosing,
+		"closed":                 true,
+		"reattach_grace_seconds": int(grace.Seconds()),
+	})
+}
+
+func (rt *Router) handleSessionClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete && r.Method != http.MethodPost {
+		models.WriteError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Only DELETE or POST method is allowed", nil, nil)
+		return
+	}
+	sid := GetSessionID(r)
+	if !rt.validateSessionCredential(w, r, sid, "", true) {
+		return
+	}
+	rt.temporary.mu.Lock()
+	defer rt.temporary.mu.Unlock()
+	if err := rt.clearTemporaryWorkspace(sid); err != nil {
+		status, code := http.StatusInternalServerError, "CLEANUP_FAILED"
+		if errors.Is(err, repository.ErrSessionNotFound) {
+			status, code = http.StatusNotFound, "SESSION_NOT_FOUND"
+		} else if errors.Is(err, services.ErrWorkspaceBusy) {
+			status, code = http.StatusConflict, "WORKSPACE_BUSY"
+		} else if errors.Is(err, errWorkspaceInUse) {
+			status, code = http.StatusConflict, "WORKSPACE_IN_USE"
+		}
+		models.WriteError(w, status, code, err.Error(), nil, nil)
+		return
+	}
+	models.WriteJSON(w, http.StatusOK, map[string]interface{}{
+		"session_id": sid,
+		"status":     repository.SessionStatusDeleted,
+		"cleared":    true,
+		"deleted":    true,
 	})
 }
 
@@ -213,6 +450,15 @@ func (rt *Router) CleanupExpiredWorkspaces(idleTimeout, maxLifetime time.Duratio
 	now := time.Now()
 	for _, session := range rt.repo.ListSessions() {
 		expired := session.LastActiveAt != nil && now.Sub(*session.LastActiveAt) > idleTimeout || session.CreatedAt != nil && now.Sub(*session.CreatedAt) > maxLifetime
+		if !expired {
+			if fullSess, err := rt.repo.GetSession(session.ID); err == nil {
+				if !fullSess.ExpiresAt.IsZero() && now.After(fullSess.ExpiresAt) {
+					expired = true
+				} else if fullSess.Status == repository.SessionStatusClosing && fullSess.ClosingAt != nil && now.Sub(*fullSess.ClosingAt) >= rt.sessionReattachGrace {
+					expired = true
+				}
+			}
+		}
 		if !expired {
 			continue
 		}

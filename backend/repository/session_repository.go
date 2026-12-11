@@ -2,6 +2,8 @@ package repository
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,10 +29,21 @@ var (
 	ErrFloorNotFound        = errors.New("FLOOR_NOT_FOUND")
 )
 
+const (
+	SessionStatusActive  = "active"
+	SessionStatusClosing = "closing"
+	SessionStatusExpired = "expired"
+	SessionStatusDeleted = "deleted"
+)
+
 type Session struct {
 	ID                string
+	SecretHash        string
+	Status            string
 	CreatedAt         time.Time
 	LastActiveAt      time.Time
+	ExpiresAt         time.Time
+	ClosingAt         *time.Time
 	Datasets          map[string]*models.Dataset
 	ControlPoints     map[string][]*models.ControlPoint // datasetID -> control points
 	Layers            map[string][]*models.Layer        // datasetID -> layers
@@ -107,8 +120,10 @@ func newEmptySession(id string) *Session {
 	now := time.Now()
 	return &Session{
 		ID:            id,
+		Status:        SessionStatusActive,
 		CreatedAt:     now,
 		LastActiveAt:  now,
+		ExpiresAt:     now.Add(1 * time.Hour),
 		Datasets:      make(map[string]*models.Dataset),
 		ControlPoints: make(map[string][]*models.ControlPoint),
 		Layers:        make(map[string][]*models.Layer),
@@ -120,15 +135,128 @@ func newEmptySession(id string) *Session {
 	}
 }
 
+func hashSessionSecret(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func generateSessionSecret() string {
+	buf := make([]byte, 32)
+	_, _ = rand.Read(buf)
+	return "sec_" + hex.EncodeToString(buf)
+}
+
 func (r *SessionRepository) CreateSession() *Session {
+	sess, _ := r.CreateSessionWithTTL(1 * time.Hour)
+	return sess
+}
+
+func (r *SessionRepository) CreateSessionWithTTL(ttl time.Duration) (*Session, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if ttl <= 0 {
+		ttl = 1 * time.Hour
+	}
 	id := GenerateSessionID()
+	rawSecret := generateSessionSecret()
 	sess := newEmptySession(id)
+	sess.SecretHash = hashSessionSecret(rawSecret)
+	sess.ExpiresAt = sess.CreatedAt.Add(ttl)
 	r.sessions[id] = sess
 	r.touchSessionLocked(sess)
-	return sess
+	return sess, rawSecret
+}
+
+// ValidateSessionSecret verifies the caller's raw secret against the stored SHA-256 hash.
+func (r *SessionRepository) ValidateSessionSecret(sessionID, rawSecret string) bool {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(rawSecret) == "" {
+		return false
+	}
+	r.mu.RLock()
+	sess, ok := r.sessions[sessionID]
+	r.mu.RUnlock()
+	if !ok || sess.SecretHash == "" {
+		return false
+	}
+	candidate := hashSessionSecret(strings.TrimSpace(rawSecret))
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(sess.SecretHash)) == 1
+}
+
+// HasSessionSecret reports whether the session was issued a credential hash.
+func (r *SessionRepository) HasSessionSecret(sessionID string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	sess, ok := r.sessions[sessionID]
+	return ok && sess.SecretHash != ""
+}
+
+// TouchHeartbeat updates last_active_at and expires_at, reattaching a closing session within grace.
+func (r *SessionRepository) TouchHeartbeat(sessionID string, ttl time.Duration) (*Session, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, ok := r.sessions[sessionID]
+	if !ok {
+		return nil, ErrSessionNotFound
+	}
+	if sess.Status == SessionStatusExpired || sess.Status == SessionStatusDeleted {
+		return nil, ErrSessionNotFound
+	}
+	if ttl <= 0 {
+		ttl = 1 * time.Hour
+	}
+	now := time.Now()
+	sess.Status = SessionStatusActive
+	sess.ClosingAt = nil
+	sess.LastActiveAt = now
+	sess.ExpiresAt = now.Add(ttl)
+	r.touchSessionLocked(sess)
+	return sess, nil
+}
+
+// MarkSessionClosing transitions a session to closing so new mutations are blocked before cleanup.
+func (r *SessionRepository) MarkSessionClosing(sessionID string) (*Session, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess, ok := r.sessions[sessionID]
+	if !ok {
+		return nil, ErrSessionNotFound
+	}
+	now := time.Now()
+	sess.Status = SessionStatusClosing
+	sess.ClosingAt = &now
+	r.touchSessionLocked(sess)
+	return sess, nil
+}
+
+// SessionStatusSnapshot returns sanitized session metadata without filesystem paths.
+func (r *SessionRepository) SessionStatusSnapshot(sessionID string, activeJobs int, storageUsage int64) (map[string]interface{}, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	sess, ok := r.sessions[sessionID]
+	if !ok {
+		return nil, ErrSessionNotFound
+	}
+	status := sess.Status
+	if status == "" {
+		status = SessionStatusActive
+	}
+	layerCount := 0
+	for _, list := range sess.Layers {
+		layerCount += len(list)
+	}
+	return map[string]interface{}{
+		"session_id":     sess.ID,
+		"status":         status,
+		"created_at":     sess.CreatedAt,
+		"last_active_at": sess.LastActiveAt,
+		"expires_at":     sess.ExpiresAt,
+		"active_jobs":    activeJobs,
+		"upload_count":   len(sess.Datasets),
+		"dataset_count":  len(sess.Datasets),
+		"layer_count":    layerCount,
+		"storage_usage":  storageUsage,
+	}, nil
 }
 
 func (r *SessionRepository) GetSession(sessionID string) (*Session, error) {

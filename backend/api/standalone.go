@@ -41,9 +41,34 @@ func NewStandaloneRouter(cfg *config.Config, repo *repository.SessionRepository,
 	exports.SetBaseLayerService(bs)
 	middleware := NewMiddleware(repo, nil)
 	middleware.standalone = true
+	pubDir := cfg.PublishedStorageDir
+	if strings.TrimSpace(pubDir) == "" {
+		pubDir = filepath.Join(sm.ProcessedDir, "published")
+	}
+	idleTimeout := cfg.SessionIdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = cfg.WorkspaceTTL
+	}
+	maxLifetime := cfg.SessionMaxLifetime
+	if maxLifetime <= 0 {
+		maxLifetime = 24 * 60 * 60 * 1e9
+	}
+	hbInterval := cfg.SessionHeartbeatInterval
+	if hbInterval <= 0 {
+		hbInterval = 30 * 1e9
+	}
+	reattachGrace := cfg.SessionReattachGrace
+	if reattachGrace < 0 {
+		reattachGrace = 15 * 1e9
+	}
 	rt := &Router{
 		standalone: true, temporary: state, storage: sm, repo: repo, middleware: middleware,
-		overlayDatasets: ds,
+		publishedDir:             pubDir,
+		sessionIdleTimeout:       idleTimeout,
+		sessionMaxLifetime:       maxLifetime,
+		sessionHeartbeatInterval: hbInterval,
+		sessionReattachGrace:     reattachGrace,
+		overlayDatasets:          ds,
 		// Multipart framing is bounded separately from the actual file limit.
 		maxRequestBytes: cfg.MaxUploadSizeBytes + (1 << 20),
 		uploadH:         upload.NewHandler(ds, repo, sm), datasetsH: datasets.NewHandler(ds, repo),
@@ -55,6 +80,7 @@ func NewStandaloneRouter(cfg *config.Config, repo *repository.SessionRepository,
 	// publishing endpoints. Its working files stay inside this temporary run.
 	localExport := services.NewPublishService(filepath.Join(sm.ProcessedDir, "tile-export"), repo, sm, exports, gs, nil)
 	rt.localExportH = publish.NewHandler(localExport, cfg.AppPublicURL)
+	rt.unifiedPub = services.NewUnifiedPublishService(pubDir, repo, sm, gs, bs, localExport)
 	return rt
 }
 
@@ -113,16 +139,27 @@ func (rt *Router) routeStandalone(w http.ResponseWriter, r *http.Request, path s
 		rt.handleStandalonePublish(w, r, path)
 		return true
 	}
+	if strings.HasPrefix(path, "/api/shared/maps/") {
+		rt.handleUnifiedSharedMap(w, r, path)
+		return true
+	}
 	if strings.HasPrefix(path, "/shared/") {
 		rt.handleStandaloneShared(w, r, path)
+		return true
+	}
+	if rt.handleSessionMapPublish(w, r, path) {
 		return true
 	}
 	clean := strings.TrimPrefix(path, "/api")
 	if strings.HasPrefix(clean, "/sessions/") {
 		id := strings.Split(strings.TrimPrefix(clean, "/sessions/"), "/")[0]
-		if id != "current" && !validStandaloneSessionID(id) {
-			models.WriteError(w, http.StatusBadRequest, "INVALID_WORKSPACE_ID", "Invalid temporary workspace reference", nil, nil)
-			return true
+		switch id {
+		case "current", "status", "heartbeat", "close", "clear":
+		default:
+			if !validStandaloneSessionID(id) {
+				models.WriteError(w, http.StatusBadRequest, "INVALID_WORKSPACE_ID", "Invalid temporary workspace reference", nil, nil)
+				return true
+			}
 		}
 		if strings.HasSuffix(clean, "/map-config") {
 			models.WriteError(w, http.StatusGone, "FEATURE_RETIRED", "Use the validated temporary workspace configuration endpoint", nil, nil)

@@ -8,6 +8,7 @@ import {
   LogOut,
   ChevronRight,
   RefreshCw,
+  Share2,
 } from "lucide-react"
 import ThemeToggle from "../ThemeToggle"
 import { DEFAULT_SHORTCUTS, formatShortcutForOS } from "../../lib/shortcutRegistry"
@@ -28,6 +29,8 @@ export default function WorkspaceMenuBar({
   onOpenProperties,
   onRename,
   onExport,
+  onPublish,
+  sessionStatus = null,
   onReopen,
   onCloseWorkspace,
   onClearWorkspace,
@@ -366,6 +369,49 @@ export default function WorkspaceMenuBar({
           )
         })}
       </nav>
+      <div className="ml-auto flex items-center gap-2 shrink-0">
+        {sessionStatus && (
+          <span
+            data-testid="session-status-pill"
+            className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-neutral-300 dark:border-[#343434] bg-neutral-100 dark:bg-[#1a1c20] text-[10.5px] text-neutral-600 dark:text-neutral-300"
+            title={`Session: ${sessionStatus.session_id || ""} · Datasets: ${sessionStatus.dataset_count ?? 0}`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                sessionStatus.status === "closing"
+                  ? "bg-amber-400"
+                  : sessionStatus.status === "expired" || sessionStatus.status === "deleted"
+                    ? "bg-red-400"
+                    : "bg-[#3ecf8e]"
+              }`}
+            />
+            <span className="capitalize">{sessionStatus.status || "active"}</span>
+            <span className="text-neutral-400">·</span>
+            <span>{sessionStatus.dataset_count ?? 0} ds</span>
+            {typeof sessionStatus.storage_usage === "number" && sessionStatus.storage_usage > 0 && (
+              <>
+                <span className="text-neutral-400">·</span>
+                <span>
+                  {sessionStatus.storage_usage >= 1024 * 1024
+                    ? `${(sessionStatus.storage_usage / (1024 * 1024)).toFixed(1)} MB`
+                    : `${Math.max(1, Math.round(sessionStatus.storage_usage / 1024))} KB`}
+                </span>
+              </>
+            )}
+          </span>
+        )}
+        {onPublish && (
+          <button
+            type="button"
+            onClick={onPublish}
+            data-testid="publish-map-btn"
+            className="h-6 px-2.5 rounded-[4px] bg-[#3ecf8e] text-[#090b0d] font-semibold text-[11.5px] inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer"
+          >
+            <Share2 className="w-3 h-3" />
+            <span>Publish Map</span>
+          </button>
+        )}
+      </div>
     </div>
   )
 }

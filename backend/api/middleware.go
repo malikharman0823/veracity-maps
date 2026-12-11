@@ -101,7 +101,7 @@ func (m *Middleware) CORS(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-			allowedHeaders := "Content-Type, Authorization, X-Session-ID, X-Auth-Token, X-Project-Id, X-Map-Id, Accept, Origin"
+			allowedHeaders := "Content-Type, Authorization, X-Session-ID, X-Session-Secret, X-Auth-Token, X-Project-Id, X-Map-Id, Accept, Origin"
 			if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
 				allowedHeaders = allowedHeaders + ", " + reqHeaders
 			}
@@ -209,4 +209,11 @@ func GetSessionID(r *http.Request) string {
 		return sid
 	}
 	return r.URL.Query().Get("session_id")
+}
+
+func GetSessionSecret(r *http.Request) string {
+	if sec := strings.TrimSpace(r.Header.Get("X-Session-Secret")); sec != "" {
+		return sec
+	}
+	return strings.TrimSpace(r.URL.Query().Get("session_secret"))
 }

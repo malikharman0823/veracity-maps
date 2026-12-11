@@ -11,24 +11,27 @@ import (
 )
 
 type Config struct {
-	Port               string
-	Host               string
-	SessionStorageDir  string
-	UploadDir          string
-	ProcessedDir       string
-	MaxUploadSizeBytes int64
-	SessionIdleTimeout time.Duration
-	SessionMaxLifetime time.Duration
-	Environment        string
-	AppPublicURL       string
-	WorkspaceTTL       time.Duration
-	BasemapTileURL     string
-	BasemapAttribution string
-	SatelliteTileURL   string
-	StreetsTileURL     string
-	TerrainTileURL     string
-	LightTileURL       string
-	DarkTileURL        string
+	Port                     string
+	Host                     string
+	SessionStorageDir        string
+	PublishedStorageDir      string
+	UploadDir                string
+	ProcessedDir             string
+	MaxUploadSizeBytes       int64
+	SessionHeartbeatInterval time.Duration
+	SessionIdleTimeout       time.Duration
+	SessionMaxLifetime       time.Duration
+	SessionReattachGrace     time.Duration
+	Environment              string
+	AppPublicURL             string
+	WorkspaceTTL             time.Duration
+	BasemapTileURL           string
+	BasemapAttribution       string
+	SatelliteTileURL         string
+	StreetsTileURL           string
+	TerrainTileURL           string
+	LightTileURL             string
+	DarkTileURL              string
 }
 
 func (c *Config) Validate() error {
@@ -90,8 +93,26 @@ func LoadConfig() *Config {
 	}
 
 	sessionStorageDir := getEnv("SESSION_STORAGE_DIR", filepath.Join(baseDir, "temp", "sessions"))
+	publishedStorageDir := getEnv("PUBLISHED_STORAGE_DIR", filepath.Join(baseDir, "published"))
 	uploadDir := getEnv("UPLOAD_DIR", filepath.Join(baseDir, "temp", "uploads"))
 	processedDir := getEnv("PROCESSED_DIR", filepath.Join(baseDir, "temp", "processed"))
+
+	heartbeatInterval, err := time.ParseDuration(getEnv("SESSION_HEARTBEAT_INTERVAL", "30s"))
+	if err != nil || heartbeatInterval <= 0 {
+		heartbeatInterval = 30 * time.Second
+	}
+	idleTimeout, err := time.ParseDuration(getEnv("SESSION_IDLE_TIMEOUT", "1h"))
+	if err != nil || idleTimeout <= 0 {
+		idleTimeout = workspaceTTL
+	}
+	maxLifetime, err := time.ParseDuration(getEnv("SESSION_MAX_LIFETIME", "24h"))
+	if err != nil || maxLifetime <= 0 {
+		maxLifetime = 24 * time.Hour
+	}
+	reattachGrace, err := time.ParseDuration(getEnv("SESSION_REATTACH_GRACE", "15s"))
+	if err != nil || reattachGrace < 0 {
+		reattachGrace = 15 * time.Second
+	}
 
 	maxUploadBytes := int64(500 * 1024 * 1024) // 500 MB default
 	if envMax := os.Getenv("MAX_UPLOAD_SIZE_BYTES"); envMax != "" {
@@ -101,24 +122,27 @@ func LoadConfig() *Config {
 	}
 
 	return &Config{
-		Port:               port,
-		Host:               host,
-		SessionStorageDir:  sessionStorageDir,
-		UploadDir:          uploadDir,
-		ProcessedDir:       processedDir,
-		MaxUploadSizeBytes: maxUploadBytes,
-		SessionIdleTimeout: workspaceTTL,
-		SessionMaxLifetime: 7 * 24 * time.Hour,
-		Environment:        getEnv("APP_ENV", "development"),
-		AppPublicURL:       os.Getenv("APP_PUBLIC_URL"),
-		WorkspaceTTL:       workspaceTTL,
-		BasemapTileURL:     getEnv("BASEMAP_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
-		BasemapAttribution: getEnv("BASEMAP_ATTRIBUTION", "© OpenStreetMap contributors"),
-		SatelliteTileURL:   getEnv("MAP_VIEW_SATELLITE_URL", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"),
-		StreetsTileURL:     getEnv("MAP_VIEW_STREETS_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
-		TerrainTileURL:     getEnv("MAP_VIEW_TERRAIN_URL", "https://tile.opentopomap.org/{z}/{x}/{y}.png"),
-		LightTileURL:       getEnv("MAP_VIEW_LIGHT_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
-		DarkTileURL:        getEnv("MAP_VIEW_DARK_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+		Port:                     port,
+		Host:                     host,
+		SessionStorageDir:        sessionStorageDir,
+		PublishedStorageDir:      publishedStorageDir,
+		UploadDir:                uploadDir,
+		ProcessedDir:             processedDir,
+		MaxUploadSizeBytes:       maxUploadBytes,
+		SessionHeartbeatInterval: heartbeatInterval,
+		SessionIdleTimeout:       idleTimeout,
+		SessionMaxLifetime:       maxLifetime,
+		SessionReattachGrace:     reattachGrace,
+		Environment:              getEnv("APP_ENV", "development"),
+		AppPublicURL:             os.Getenv("APP_PUBLIC_URL"),
+		WorkspaceTTL:             workspaceTTL,
+		BasemapTileURL:           getEnv("BASEMAP_TILE_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+		BasemapAttribution:       getEnv("BASEMAP_ATTRIBUTION", "© OpenStreetMap contributors"),
+		SatelliteTileURL:         getEnv("MAP_VIEW_SATELLITE_URL", "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"),
+		StreetsTileURL:           getEnv("MAP_VIEW_STREETS_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+		TerrainTileURL:           getEnv("MAP_VIEW_TERRAIN_URL", "https://tile.opentopomap.org/{z}/{x}/{y}.png"),
+		LightTileURL:             getEnv("MAP_VIEW_LIGHT_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
+		DarkTileURL:              getEnv("MAP_VIEW_DARK_URL", "https://tile.openstreetmap.org/{z}/{x}/{y}.png"),
 	}
 }
 

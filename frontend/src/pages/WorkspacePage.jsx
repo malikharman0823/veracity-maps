@@ -33,6 +33,8 @@ import WorkspaceMap from "../components/WorkspaceMap"
 import ErrorBoundary from "../components/ErrorBoundary"
 import useWorkspace from "../hooks/useWorkspace"
 import ExportProjectModal from "../components/ExportProjectModal"
+import PublishMapModal from "../components/PublishMapModal"
+import { useSessionLifecycle } from "../lib/useSessionLifecycle"
 import EnhancementModal from "../components/EnhancementModal"
 import AnnotationReviewPanel from "../components/AnnotationReviewPanel"
 import ReopenProjectModal from "../components/ReopenProjectModal"
@@ -151,6 +153,8 @@ export default function WorkspacePage() {
   const [recordsView, setRecordsView] = useState("records")
   const [activeDatasetId, setActiveDatasetId] = useState(paramDatasetId || null)
   const [workspaceToast, setWorkspaceToast] = useState("")
+  const [publishModalOpen, setPublishModalOpen] = useState(false)
+  const sessionLifecycleStatus = useSessionLifecycle({ enabled: true })
 
 
   // GIS Layers & Editing State
@@ -1212,6 +1216,8 @@ export default function WorkspacePage() {
         onOpenProperties={() => setGuideModalOpen(true)}
         onRename={handleRenameWorkspace}
         onExport={openExportModal}
+        onPublish={() => setPublishModalOpen(true)}
+        sessionStatus={sessionLifecycleStatus}
         onReopen={() => {
           if (confirmDiscard()) setReopenModalOpen(true)
         }}
@@ -1313,6 +1319,8 @@ export default function WorkspacePage() {
         activeBaseLayer={activeBaseLayer}
         onAddDataset={() => openUnifiedAddModal(null)}
         onExport={openExportModal}
+        onPublish={() => setPublishModalOpen(true)}
+        sessionStatus={sessionLifecycleStatus}
         onSelectTool={handleSelectTool}
         onZoomIn={() => mapInstance?.zoomIn({ duration: 250 })}
         onZoomOut={() => mapInstance?.zoomOut({ duration: 250 })}
@@ -1836,6 +1844,24 @@ export default function WorkspacePage() {
           gisLayers.filter((l) => l.layer_type === "raster").length
         }
         onClose={() => setGuideModalOpen(false)}
+      />
+
+      <PublishMapModal
+        open={publishModalOpen}
+        onClose={() => setPublishModalOpen(false)}
+        sessionId={workspaceSessionId || sessionLifecycleStatus?.session_id}
+        workspaceId={gisMapId || workspaceSessionId}
+        baseLayerName={activeBaseLayer?.name}
+        rasterCount={
+          (effectiveManifest?.members?.length || 0) +
+          gisLayers.filter((l) => l.layer_type === "raster").length
+        }
+        vectorCount={gisLayers.filter((l) => l.layer_type === "vector").length}
+        viewport={
+          camera?.center
+            ? { center: camera.center, zoom: camera.zoom ?? 12 }
+            : null
+        }
       />
 
       <ExportProjectModal

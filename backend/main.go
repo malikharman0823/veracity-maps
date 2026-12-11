@@ -37,7 +37,7 @@ func main() {
 
 	// Background session cleaner
 	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
+		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
 			removed, err := router.CleanupExpiredWorkspaces(cfg.SessionIdleTimeout, cfg.SessionMaxLifetime)
